@@ -1,0 +1,107 @@
+from datetime import date
+from sqlalchemy.orm import Session
+from app.models import EventLog, Job, Team, Vehicle, Worker
+
+
+def seed_demo_data(db: Session, target_date: str | None = None) -> None:
+    """Populate realistic 18-worker gardening company data if the DB is empty."""
+    if db.query(Team).count() > 0:
+        return
+
+    today = target_date or date.today().isoformat()
+
+    vehicles = [
+        Vehicle(name="Truck 1 (F-250 + Trailer)", vehicle_type="truck", capacity=5, equipment="mower_trailer,hedgers", status="available"),
+        Vehicle(name="Truck 2 (F-250 + Trailer)", vehicle_type="truck", capacity=5, equipment="mower_trailer,blower", status="available"),
+        Vehicle(name="Truck 3 (Dump Truck)", vehicle_type="truck", capacity=5, equipment="chipper,chainsaw,trailer", status="available"),
+        Vehicle(name="Van 1 (Sprinter)", vehicle_type="van", capacity=5, equipment="hand_tools,pruners,edgers", status="available"),
+        Vehicle(name="Truck 4 (Spare Pickup)", vehicle_type="truck", capacity=4, equipment="standard,mower_trailer", status="available"),
+    ]
+    db.add_all(vehicles)
+    db.flush()
+
+    teams = [
+        Team(name="Team Alpha", home_zone="Oakwood", vehicle_id=vehicles[0].id, delay_minutes=0, active=True),
+        Team(name="Team Bravo", home_zone="Riverside", vehicle_id=vehicles[1].id, delay_minutes=0, active=True),
+        Team(name="Team Charlie", home_zone="Maple Grove", vehicle_id=vehicles[2].id, delay_minutes=0, active=True),
+        Team(name="Team Delta", home_zone="Downtown", vehicle_id=vehicles[3].id, delay_minutes=0, active=True),
+    ]
+    db.add_all(teams)
+    db.flush()
+
+    workers_data = [
+        # Team Alpha (5)
+        ("Carlos Mendez", "mowing,hedging,crew_lead", True, teams[0].id),
+        ("Jake Miller", "mowing,edging", True, teams[0].id),
+        ("Luis Gomez", "mowing,weeding", False, teams[0].id),
+        ("Samir Patel", "hedging,mulching", False, teams[0].id),
+        ("Toby Reed", "mowing,cleanup", False, teams[0].id),
+        # Team Bravo (4)
+        ("Marcus Johnson", "mowing,irrigation,crew_lead", True, teams[1].id),
+        ("Elena Rostova", "planting,hedging", True, teams[1].id),
+        ("Diego Silva", "mowing,edging", False, teams[1].id),
+        ("Noah Brooks", "mowing,cleanup", False, teams[1].id),
+        # Team Charlie (4)
+        ("Hector Vargas", "tree_work,chipper,crew_lead", True, teams[2].id),
+        ("Liam O'Connor", "tree_work,hedging", True, teams[2].id),
+        ("Kevin Tran", "cleanup,mulching", False, teams[2].id),
+        ("Andre Davis", "mowing,tree_work", False, teams[2].id),
+        # Team Delta (4 - Van crew, detail & garden beds)
+        ("Sofia Morales", "planting,pruning,crew_lead", True, teams[3].id),
+        ("Chloe Kim", "pruning,weeding", True, teams[3].id),
+        ("Omar Hassan", "hedging,mulching", False, teams[3].id),
+        ("Benito Cruz", "weeding,cleanup", False, teams[3].id),
+        # Floater / Backup (1)
+        ("Mateo Ruiz", "mowing,hedging,pruning,tree_work", True, None),
+    ]
+    for name, skills, can_drive, team_id in workers_data:
+        db.add(Worker(name=name, skills=skills, can_drive=can_drive, status="active", team_id=team_id))
+
+    # (client, addr, zone, jtype, dur, req_w, req_v, req_eq, req_sk, w_start, w_end, prio, start, tid, st, notes)
+    jobs_data = [
+        ("Oakwood HOA", "142 Oakwood Ave", "Oakwood", "mowing", 120, 4, "truck", "mower_trailer", "mowing", 480, 720, "vip", 480, teams[0].id, "scheduled", "Front & back common lawns"),
+        ("Mrs. Henderson", "218 Elm St", "Oakwood", "hedging", 75, 3, "any", "", "hedging", None, None, "normal", 615, teams[0].id, "scheduled", "Boxwood trim"),
+        ("Dr. Lin", "405 Birch Ln", "Oakwood", "mowing", 60, 3, "truck", "mower_trailer", "mowing", None, None, "normal", 750, teams[0].id, "scheduled", "Gate code #4412"),
+
+        ("Riverside Plaza", "88 River Rd", "Riverside", "mowing", 105, 3, "truck", "mower_trailer", "mowing", 480, 660, "high", 480, teams[1].id, "scheduled", "Commercial strip"),
+        ("The Parkers", "310 Willow Way", "Riverside", "mowing", 60, 3, "truck", "mower_trailer", "mowing", None, None, "normal", 600, teams[1].id, "scheduled", "Dog in backyard"),
+        ("Riverside Tennis Club", "500 River Rd", "Riverside", "hedging", 90, 3, "any", "", "hedging", None, None, "normal", 720, teams[1].id, "scheduled", "Perimeter hedges"),
+
+        ("Maple Grove Estates", "12 Maple Dr", "Maple Grove", "tree_work", 150, 4, "truck", "chipper", "tree_work", 480, None, "high", 480, teams[2].id, "scheduled", "Needs dump truck & chipper"),
+        ("Mr. Thompson", "77 Cedar Ct", "Maple Grove", "tree_work", 90, 3, "truck", "chipper", "tree_work", None, None, "normal", 645, teams[2].id, "scheduled", "Dead oak limb removal"),
+        ("St. Jude Parish", "901 Maple Dr", "Maple Grove", "cleanup", 90, 3, "truck", "", "cleanup", None, None, "normal", 780, teams[2].id, "scheduled", "Storm debris"),
+
+        ("City Boutique Hotel", "20 Main St", "Downtown", "planting", 90, 3, "van", "", "planting", 480, 630, "vip", 480, teams[3].id, "scheduled", "Seasonal flower beds"),
+        ("Cafe Botanica", "115 Market St", "Downtown", "pruning", 60, 2, "van", "pruners", "pruning", None, None, "normal", 585, teams[3].id, "scheduled", "Patio planters"),
+        ("Mayor's Courtyard", "1 Civic Center", "Downtown", "weeding", 90, 3, "any", "", "weeding", None, None, "high", 705, teams[3].id, "scheduled", "Courtyard detail"),
+    ]
+    for client, addr, zone, jtype, dur, req_w, req_v, req_eq, req_sk, ws, we, prio, start, tid, st, notes in jobs_data:
+        db.add(
+            Job(
+                client_name=client,
+                address=addr,
+                zone=zone,
+                job_type=jtype,
+                duration_minutes=dur,
+                required_workers=req_w,
+                required_vehicle_type=req_v,
+                required_equipment=req_eq,
+                required_skill=req_sk,
+                window_start=ws,
+                window_end=we,
+                priority=prio,
+                scheduled_date=today,
+                start_minute=start,
+                assigned_team_id=tid,
+                status=st,
+                notes=notes,
+            )
+        )
+
+    db.add(
+        EventLog(
+            event_type="seed",
+            description=f"Initialized schedule for {today} with 18 workers, 4 teams, 5 vehicles, and 12 jobs.",
+        )
+    )
+    db.commit()

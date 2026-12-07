@@ -1,0 +1,475 @@
+from __future__ import annotations
+
+import hashlib
+import hmac
+import os
+import secrets
+from datetime import date
+from pathlib import Path
+from typing import Optional
+
+from dotenv import load_dotenv
+from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.ai_dispatch import process_dispatch_command
+from app.database import Base, engine, get_db, SessionLocal
+from app.gumroad import verify_gumroad_license
+from app.models import EventLog, Job, Team, Vehicle, Worker
+from app.scheduler import (
+    capture_snapshot,
+    fmt_time,
+    get_team_packing_list,
+    get_warnings,
+    handle_rain_out,
+    handle_sick_call,
+    handle_team_delay,
+    handle_vehicle_issue,
+    rebalance_schedule,
+    undo_last_change,
+)
+from app.seed import seed_demo_data
+
+load_dotenv()
+
+Base.metadata.create_all(bind=engine)
+
+app = FastAPI(title="GardenFlow AI Dispatch", version="1.1.0")
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+_SESSION_SECRET = os.getenv("SESSION_SECRET", secrets.token_hex(32))
+
+
+def _auth_enabled() -> bool:
+    return bool(os.getenv("APP_PASSWORD", "").strip() or os.getenv("GUMROAD_PRODUCT_ID", "").strip())
+
+
+def _make_session_token() -> str:
+    sig = hmac.new(_SESSION_SECRET.encode(), b"gardenflow_auth", hashlib.sha256).hexdigest()
+    return f"gf.{sig}"
+
+
+def require_auth(gf_session: Optional[str] = Cookie(default=None)):
+    """Enforce server-side session cookie when APP_PASSWORD or GUMROAD_PRODUCT_ID is configured."""
+    if not _auth_enabled():
+        return
+    expected = _make_session_token()
+    if not gf_session or not hmac.compare_digest(gf_session, expected):
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+
+@app.on_event("startup")
+def on_startup():
+    db = SessionLocal()
+    try:
+        seed_demo_data(db)
+    finally:
+        db.close()
+
+
+# --- Pydantic Schemas ---
+
+class DispatchPromptIn(BaseModel):
+    prompt: str
+    target_date: Optional[str] = None
+
+
+class DelayIn(BaseModel):
+    delay_minutes: int
+    target_date: Optional[str] = None
+
+
+class StartLocationIn(BaseModel):
+    start_zone: str
+    target_date: Optional[str] = None
+
+
+class VehicleStatusIn(BaseModel):
+    status: str
+    target_date: Optional[str] = None
+
+
+class WorkerStatusIn(BaseModel):
+    status: Optional[str] = None
+    team_id: Optional[int] = None
+    target_date: Optional[str] = None
+
+
+class JobCreateIn(BaseModel):
+    client_name: str
+    address: str
+    zone: str = "Central"
+    job_type: str = "mowing"
+    duration_minutes: int = 60
+    required_workers: int = 3
+    required_vehicle_type: str = "any"
+    required_equipment: str = ""
+    required_skill: str = ""
+    window_start: Optional[int] = None
+    window_end: Optional[int] = None
+    priority: str = "normal"
+    scheduled_date: Optional[str] = None
+    notes: str = ""
+
+
+class JobReassignIn(BaseModel):
+    team_id: Optional[int] = None
+    status: Optional[str] = None
+    target_date: Optional[str] = None
+
+
+class RainOutIn(BaseModel):
+    from_date: Optional[str] = None
+    to_date: Optional[str] = None
+
+
+class AuthCheckIn(BaseModel):
+    password: Optional[str] = ""
+    license_key: Optional[str] = ""
+
+
+# --- Public Routes ---
+
+@app.get("/")
+def serve_ui():
+    return FileResponse(str(STATIC_DIR / "index.html"))
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.get("/api/auth/config")
+def auth_config(gf_session: Optional[str] = Cookie(default=None)):
+    authenticated = True
+    if _auth_enabled():
+        authenticated = bool(gf_session and hmac.compare_digest(gf_session, _make_session_token()))
+    return {
+        "password_required": bool(os.getenv("APP_PASSWORD", "").strip()),
+        "gumroad_required": bool(os.getenv("GUMROAD_PRODUCT_ID", "").strip()),
+        "authenticated": authenticated,
+    }
+
+
+@app.post("/api/auth/verify")
+async def auth_verify(body: AuthCheckIn, response: Response):
+    expected_pw = os.getenv("APP_PASSWORD", "").strip()
+    if expected_pw and (body.password or "").strip() != expected_pw:
+        raise HTTPException(status_code=401, detail="Invalid password")
+    gum = await verify_gumroad_license(body.license_key or "")
+    if not gum["valid"]:
+        raise HTTPException(status_code=403, detail=gum.get("message", "License invalid"))
+
+    response.set_cookie(
+        key="gf_session",
+        value=_make_session_token(),
+        httponly=True,
+        samesite="lax",
+        max_age=60 * 60 * 24 * 7,
+    )
+    return {"authenticated": True, "mode": gum["mode"]}
+
+
+# --- Protected Dispatch Routes ---
+
+@app.get("/api/board", dependencies=[Depends(require_auth)])
+def get_board(target_date: Optional[str] = None, db: Session = Depends(get_db)):
+    d = target_date or date.today().isoformat()
+    teams = db.query(Team).order_by(Team.id.asc()).all()
+    vehicles = db.query(Vehicle).order_by(Vehicle.id.asc()).all()
+    workers = db.query(Worker).order_by(Worker.id.asc()).all()
+    jobs = (
+        db.query(Job)
+        .filter(Job.scheduled_date == d)
+        .order_by(Job.start_minute.asc().nullslast(), Job.id.asc())
+        .all()
+    )
+    logs = db.query(EventLog).order_by(EventLog.id.desc()).limit(25).all()
+    can_undo = any(l.details and l.details.startswith("{") for l in logs)
+
+    return {
+        "date": d,
+        "can_undo": can_undo,
+        "warnings": get_warnings(db, d),
+        "teams": [
+            {
+                "id": t.id,
+                "name": t.name,
+                "home_zone": t.home_zone,
+                "delay_minutes": t.delay_minutes,
+                "active": t.active,
+                "packing_list": get_team_packing_list([j for j in jobs if j.assigned_team_id == t.id]),
+                "vehicle": (
+                    {
+                        "id": t.vehicle.id,
+                        "name": t.vehicle.name,
+                        "vehicle_type": t.vehicle.vehicle_type,
+                        "capacity": t.vehicle.capacity,
+                        "equipment": t.vehicle.equipment,
+                        "status": t.vehicle.status,
+                    }
+                    if t.vehicle
+                    else None
+                ),
+                "workers": [
+                    {
+                        "id": w.id,
+                        "name": w.name,
+                        "skills": w.skills,
+                        "can_drive": w.can_drive,
+                        "status": w.status,
+                        "team_id": w.team_id,
+                    }
+                    for w in t.workers
+                ],
+            }
+            for t in teams
+        ],
+        "floaters": [
+            {
+                "id": w.id,
+                "name": w.name,
+                "skills": w.skills,
+                "can_drive": w.can_drive,
+                "status": w.status,
+                "team_id": w.team_id,
+            }
+            for w in workers
+            if w.team_id is None
+        ],
+        "vehicles": [
+            {
+                "id": v.id,
+                "name": v.name,
+                "vehicle_type": v.vehicle_type,
+                "capacity": v.capacity,
+                "equipment": v.equipment,
+                "status": v.status,
+                "team_id": v.team.id if v.team else None,
+                "team_name": v.team.name if v.team else "Spare / Unassigned",
+            }
+            for v in vehicles
+        ],
+        "jobs": [
+            {
+                "id": j.id,
+                "client_name": j.client_name,
+                "address": j.address,
+                "zone": j.zone,
+                "job_type": j.job_type,
+                "duration_minutes": j.duration_minutes,
+                "required_workers": j.required_workers,
+                "required_vehicle_type": j.required_vehicle_type,
+                "required_equipment": j.required_equipment,
+                "required_skill": j.required_skill,
+                "window_start": j.window_start,
+                "window_end": j.window_end,
+                "window_formatted": (
+                    f"{fmt_time(j.window_start)}–{fmt_time(j.window_end)}"
+                    if j.window_start is not None and j.window_end is not None
+                    else ""
+                ),
+                "priority": j.priority,
+                "scheduled_date": j.scheduled_date,
+                "start_minute": j.start_minute,
+                "start_formatted": fmt_time(j.start_minute),
+                "end_formatted": fmt_time(j.start_minute + j.duration_minutes) if j.start_minute is not None else "",
+                "assigned_team_id": j.assigned_team_id,
+                "status": j.status,
+                "notes": j.notes,
+            }
+            for j in jobs
+        ],
+        "logs": [
+            {
+                "id": l.id,
+                "created_at": l.created_at.isoformat() if l.created_at else "",
+                "event_type": l.event_type,
+                "description": l.description,
+            }
+            for l in logs
+        ],
+    }
+
+
+@app.get("/api/routes", dependencies=[Depends(require_auth)])
+def get_daily_routes(target_date: Optional[str] = None, db: Session = Depends(get_db)):
+    """Return formatted daily route sheets per team for printing or texting to crew leads."""
+    d = target_date or date.today().isoformat()
+    teams = db.query(Team).order_by(Team.id.asc()).all()
+    routes = []
+    for t in teams:
+        jobs = (
+            db.query(Job)
+            .filter(Job.assigned_team_id == t.id, Job.scheduled_date == d)
+            .order_by(Job.start_minute.asc().nullslast())
+            .all()
+        )
+        active_names = [w.name for w in t.workers if w.status == "active"]
+        vname = t.vehicle.name if t.vehicle else "NO VEHICLE"
+        packing = get_team_packing_list(jobs)
+        lines = [
+            f"{t.name} ({d}) — {vname}",
+            f"Start From: {t.home_zone}",
+            f"Crew: {', '.join(active_names) or 'None'}",
+            f"Pack in Truck/Van: {', '.join(packing) if packing else 'Standard kit only'}",
+            "Stops:",
+        ]
+        for i, j in enumerate(jobs, 1):
+            lines.append(
+                f"  {i}. {fmt_time(j.start_minute)}–{fmt_time((j.start_minute or 0) + j.duration_minutes)} | {j.client_name} ({j.address}) [{j.job_type}]"
+            )
+            if j.notes:
+                lines.append(f"     Note: {j.notes}")
+        if not jobs:
+            lines.append("  No jobs assigned.")
+        routes.append({"team_id": t.id, "team_name": t.name, "text": "\n".join(lines)})
+    return {"date": d, "routes": routes}
+
+
+@app.post("/api/dispatch/ai", dependencies=[Depends(require_auth)])
+async def ai_dispatch(body: DispatchPromptIn, db: Session = Depends(get_db)):
+    d = body.target_date or date.today().isoformat()
+    return await process_dispatch_command(db, body.prompt, d)
+
+
+@app.post("/api/rebalance", dependencies=[Depends(require_auth)])
+def api_rebalance(target_date: Optional[str] = None, db: Session = Depends(get_db)):
+    d = target_date or date.today().isoformat()
+    return rebalance_schedule(db, d, reason="Auto-Optimize")
+
+
+@app.post("/api/undo", dependencies=[Depends(require_auth)])
+def api_undo(db: Session = Depends(get_db)):
+    return undo_last_change(db)
+
+
+@app.post("/api/rain-out", dependencies=[Depends(require_auth)])
+def api_rain_out(body: RainOutIn, db: Session = Depends(get_db)):
+    from_d = body.from_date or date.today().isoformat()
+    return handle_rain_out(db, from_d, body.to_date)
+
+
+@app.post("/api/workers/{worker_id}/status", dependencies=[Depends(require_auth)])
+def update_worker_status(worker_id: int, body: WorkerStatusIn, db: Session = Depends(get_db)):
+    d = body.target_date or date.today().isoformat()
+    if body.status == "sick":
+        try:
+            return handle_sick_call(db, worker_id, d)
+        except ValueError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+
+    snap = capture_snapshot(db)
+    worker = db.query(Worker).filter(Worker.id == worker_id).first()
+    if not worker:
+        raise HTTPException(status_code=404, detail="Worker not found")
+
+    changes = []
+    if body.status is not None:
+        worker.status = body.status
+        changes.append(f"status={body.status}")
+    if body.team_id is not None:
+        worker.team_id = body.team_id if body.team_id > 0 else None
+        changes.append(f"team_id={worker.team_id}")
+
+    db.add(EventLog(event_type="worker", description=f"Updated {worker.name} ({', '.join(changes)}).", details=snap))
+    db.commit()
+    return {"summary": f"Updated {worker.name} ({', '.join(changes)}).", "warnings": get_warnings(db, d)}
+
+
+@app.post("/api/teams/{team_id}/delay", dependencies=[Depends(require_auth)])
+def update_team_delay(team_id: int, body: DelayIn, db: Session = Depends(get_db)):
+    d = body.target_date or date.today().isoformat()
+    try:
+        return handle_team_delay(db, team_id, body.delay_minutes, d)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.post("/api/teams/{team_id}/start-location", dependencies=[Depends(require_auth)])
+def update_team_start_location(team_id: int, body: StartLocationIn, db: Session = Depends(get_db)):
+    d = body.target_date or date.today().isoformat()
+    snap = capture_snapshot(db)
+    team = db.query(Team).filter(Team.id == team_id).first()
+    if not team:
+        raise HTTPException(status_code=404, detail="Team not found")
+    team.home_zone = body.start_zone.strip() or "Central"
+    db.flush()
+    res = rebalance_schedule(db, d, reason=f"{team.name} morning start -> {team.home_zone}", snap=snap)
+    return {"summary": f"Set {team.name} morning start to {team.home_zone}. {res['summary']}", "warnings": res["warnings"]}
+
+
+@app.post("/api/vehicles/{vehicle_id}/status", dependencies=[Depends(require_auth)])
+def update_vehicle_status(vehicle_id: int, body: VehicleStatusIn, db: Session = Depends(get_db)):
+    d = body.target_date or date.today().isoformat()
+    try:
+        return handle_vehicle_issue(db, vehicle_id, d, body.status)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.post("/api/jobs", dependencies=[Depends(require_auth)])
+def create_job(body: JobCreateIn, db: Session = Depends(get_db)):
+    d = body.scheduled_date or date.today().isoformat()
+    snap = capture_snapshot(db)
+    job = Job(
+        client_name=body.client_name,
+        address=body.address,
+        zone=body.zone,
+        job_type=body.job_type,
+        duration_minutes=body.duration_minutes,
+        required_workers=body.required_workers,
+        required_vehicle_type=body.required_vehicle_type,
+        required_equipment=body.required_equipment,
+        required_skill=body.required_skill,
+        window_start=body.window_start,
+        window_end=body.window_end,
+        priority=body.priority,
+        scheduled_date=d,
+        status="unassigned",
+        notes=body.notes,
+    )
+    db.add(job)
+    db.commit()
+    res = rebalance_schedule(db, d, reason=f"New job ({job.client_name})", snap=snap)
+    return {"job_id": job.id, **res}
+
+
+@app.post("/api/jobs/{job_id}/update", dependencies=[Depends(require_auth)])
+def update_job(job_id: int, body: JobReassignIn, db: Session = Depends(get_db)):
+    d = body.target_date or date.today().isoformat()
+    snap = capture_snapshot(db)
+    job = db.query(Job).filter(Job.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    if body.team_id is not None:
+        job.assigned_team_id = body.team_id if body.team_id > 0 else None
+        if job.assigned_team_id is None:
+            job.status = "unassigned"
+        elif job.status == "unassigned":
+            job.status = "scheduled"
+    if body.status is not None:
+        job.status = body.status
+
+    db.add(EventLog(event_type="job", description=f"Updated job {job.client_name} (status={job.status}, team_id={job.assigned_team_id}).", details=snap))
+    db.commit()
+    return {"ok": True, "warnings": get_warnings(db, d)}
+
+
+@app.post("/api/demo/reset", dependencies=[Depends(require_auth)])
+def reset_demo(target_date: Optional[str] = None, db: Session = Depends(get_db)):
+    db.query(Job).delete()
+    db.query(Worker).delete()
+    db.query(Team).delete()
+    db.query(Vehicle).delete()
+    db.query(EventLog).delete()
+    db.commit()
+    seed_demo_data(db, target_date=target_date)
+    return {"ok": True, "message": "Demo data reset."}

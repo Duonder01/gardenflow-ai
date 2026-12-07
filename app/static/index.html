@@ -1,0 +1,1000 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GardenFlow — AI Crew & Dispatch Scheduler</title>
+  <style>
+    :root {
+      --bg: #f5f7f5;
+      --surface: #ffffff;
+      --border: #e2e8e2;
+      --text: #1a281a;
+      --muted: #647464;
+      --green: #1f7a3f;
+      --green-dark: #14532d;
+      --green-soft: #eaf5ee;
+      --amber: #b45309;
+      --amber-soft: #fef3c7;
+      --red: #b91c1c;
+      --red-soft: #fee2e2;
+      --blue: #1d4ed8;
+      --blue-soft: #eff6ff;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+
+    /* Header */
+    header {
+      background: var(--green-dark);
+      color: #fff;
+      padding: 12px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 1.15rem;
+      font-weight: 700;
+    }
+    header input[type="date"] {
+      background: rgba(255,255,255,0.14);
+      color: #fff;
+      border: 1px solid rgba(255,255,255,0.28);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 0.85rem;
+      font-family: inherit;
+    }
+    .header-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    button {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 7px 13px;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      transition: 0.15s ease;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button:hover:not(:disabled) { filter: brightness(0.96); }
+    button.primary {
+      background: var(--green);
+      color: #fff;
+      border-color: var(--green);
+    }
+    button.secondary-light {
+      background: rgba(255,255,255,0.12);
+      color: #fff;
+      border-color: rgba(255,255,255,0.25);
+    }
+    button.danger {
+      background: var(--red-soft);
+      color: var(--red);
+      border-color: #fecaca;
+    }
+    button.small {
+      padding: 4px 9px;
+      font-size: 0.76rem;
+    }
+
+    /* Tabs */
+    .tabs-bar {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0 24px;
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+    }
+    .tab-btn {
+      border: none;
+      background: transparent;
+      border-bottom: 3px solid transparent;
+      border-radius: 0;
+      padding: 12px 14px;
+      color: var(--muted);
+      font-size: 0.88rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .tab-btn.active {
+      color: var(--green-dark);
+      border-bottom-color: var(--green);
+    }
+
+    .container {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 18px 24px 48px;
+    }
+
+    /* Welcome / Quick Tip */
+    .welcome-tip {
+      background: var(--green-soft);
+      border: 1px solid #cce6d5;
+      border-radius: var(--radius);
+      padding: 12px 16px;
+      margin-bottom: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      font-size: 0.86rem;
+      color: var(--green-dark);
+    }
+
+    /* AI Command Bar */
+    .ai-bar {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      margin-bottom: 16px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.03);
+    }
+    .ai-input-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .ai-input-row input {
+      flex: 1;
+      min-width: 240px;
+      padding: 10px 14px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.94rem;
+    }
+    .quick-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+      align-items: center;
+    }
+    .quick-chips span {
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    .chip {
+      background: #f2f6f2;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 0.76rem;
+      font-weight: 500;
+    }
+    .ai-response {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--blue-soft);
+      color: #1e3a8a;
+      font-size: 0.88rem;
+      display: none;
+    }
+
+    /* Alerts */
+    .warnings-box {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 16px;
+    }
+    .alert {
+      padding: 9px 14px;
+      border-radius: 8px;
+      font-size: 0.86rem;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .alert.critical { background: var(--red-soft); color: var(--red); border: 1px solid #fecaca; }
+    .alert.warning { background: var(--amber-soft); color: var(--amber); border: 1px solid #fde68a; }
+    .alert.ok { background: var(--green-soft); color: var(--green-dark); border: 1px solid #bbf7d0; }
+
+    /* Teams Grid (Clean Schedule View) */
+    .teams-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+    .team-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.03);
+    }
+    .team-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+    .team-title { font-size: 1.05rem; font-weight: 700; margin: 0; }
+    .team-sub { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
+    .team-quick-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .jobs-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .job-card {
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--green);
+      border-radius: 8px;
+      padding: 10px 11px;
+      background: #fcfdfc;
+      font-size: 0.85rem;
+    }
+    .job-card.delayed { border-left-color: var(--amber); background: #fffbeb; }
+    .job-card.completed { border-left-color: #9ca3af; opacity: 0.6; }
+    .job-card.unassigned { border-left-color: var(--red); background: #fef2f2; }
+    .job-top {
+      display: flex;
+      justify-content: space-between;
+      font-weight: 700;
+      gap: 8px;
+    }
+    .job-meta {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin: 4px 0 6px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      background: #eef2ee;
+      color: var(--text);
+      margin-right: 4px;
+    }
+    .badge.truck { background: #e0e7ff; color: #3730a3; }
+    .badge.van { background: #fae8ff; color: #86198f; }
+    .badge.vip { background: #fef3c7; color: #92400e; }
+    .badge.win { background: #ecfeff; color: #155e75; }
+    .job-actions {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .job-actions select {
+      font-size: 0.76rem;
+      padding: 3px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+    }
+
+    /* Crews & Fleet Tab */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .panel h3 { margin: 0 0 12px; font-size: 1rem; }
+    .crew-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .worker-tag {
+      font-size: 0.8rem;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--green-soft);
+      color: var(--green-dark);
+      cursor: pointer;
+      user-select: none;
+    }
+    .worker-tag.sick {
+      background: var(--red-soft);
+      color: var(--red);
+      border-color: #fecaca;
+      text-decoration: line-through;
+    }
+    .vehicle-pill {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: #f8faf8;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 0.84rem;
+    }
+    .vehicle-pill.broken {
+      background: var(--red-soft);
+      border-color: #fecaca;
+      color: var(--red);
+    }
+    .log-item {
+      font-size: 0.84rem;
+      padding: 8px 0;
+      border-bottom: 1px solid #eef2ee;
+      color: var(--muted);
+    }
+    .log-item strong { color: var(--text); }
+
+    /* Modals */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.45);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 50;
+    }
+    .modal {
+      background: var(--surface);
+      border-radius: var(--radius);
+      max-width: 540px;
+      width: 100%;
+      max-height: 92vh;
+      overflow-y: auto;
+      padding: 20px;
+      box-shadow: 0 12px 30px rgba(0,0,0,0.2);
+    }
+    .modal h3 { margin-top: 0; margin-bottom: 12px; }
+    .templates-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .form-grid .full { grid-column: 1 / -1; }
+    .form-grid label {
+      font-size: 0.8rem;
+      font-weight: 600;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .form-grid input, .form-grid select {
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      font-size: 0.88rem;
+    }
+    .route-box {
+      background: #f8faf8;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      margin-bottom: 10px;
+    }
+    .route-box pre {
+      margin: 6px 0 0;
+      white-space: pre-wrap;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.78rem;
+    }
+    @media (max-width: 600px) {
+      .form-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>🌿 GardenFlow Dispatch</h1>
+      <input id="date-picker" type="date" onchange="loadBoard()" />
+    </div>
+    <div class="header-actions">
+      <button id="undo-btn" class="secondary-light" onclick="undoLast()" disabled>↩️ Undo</button>
+      <button class="secondary-light" onclick="openRoutesModal()">📋 Routes &amp; Pack</button>
+      <button class="secondary-light" onclick="rainOutDay()">🌧️ Rain-Out</button>
+      <button class="primary" onclick="openAddJob()">+ New Job</button>
+    </div>
+  </header>
+
+  <nav class="tabs-bar">
+    <button class="tab-btn active" onclick="switchTab('schedule', this)">📅 Today's Schedule</button>
+    <button class="tab-btn" onclick="switchTab('crews', this)">👥 Crews & Vehicles</button>
+    <button class="tab-btn" onclick="switchTab('logs', this)">📋 Activity Log</button>
+  </nav>
+
+  <div class="container">
+    <!-- Dismissible First-Time Tip -->
+    <div id="welcome-tip" class="welcome-tip">
+      <div>
+        <strong>Quick Start:</strong> Type updates in the box below (like <em>"Carlos is sick"</em> or <em>"Team Alpha is 45m late"</em>), click <strong>+ New Job</strong> to auto-schedule a client, or open <strong>Crews & Vehicles</strong> to toggle workers and trucks.
+      </div>
+      <button class="small" onclick="dismissTip()">Got it</button>
+    </div>
+
+    <!-- TAB 1: SCHEDULE -->
+    <div id="tab-schedule">
+      <div class="ai-bar">
+        <div class="ai-input-row">
+          <input id="ai-input" type="text" placeholder="Tell the AI what changed (e.g. 'Carlos is sick', 'Team Alpha is 45m late', 'Truck 3 broke down')..." onkeydown="if(event.key==='Enter') sendAI()" />
+          <button class="primary" onclick="sendAI()">Update Schedule</button>
+          <button onclick="rebalanceAll()" title="Re-optimize all jobs">⚡ Optimize</button>
+        </div>
+        <div class="quick-chips">
+          <span>Examples:</span>
+          <button class="chip" onclick="usePrompt('Carlos called in sick today')">Carlos is sick</button>
+          <button class="chip" onclick="usePrompt('Team Alpha is running 60 minutes behind')">Team Alpha +60m late</button>
+          <button class="chip" onclick="usePrompt('Truck 3 broke down')">Truck 3 broke down</button>
+        </div>
+        <div id="ai-response" class="ai-response"></div>
+      </div>
+
+      <div id="warnings-box" class="warnings-box"></div>
+
+      <div id="unassigned-panel" class="panel" style="display:none; border-color:#fecaca;">
+        <h3 style="color:var(--red);">⚠ Unassigned / Overflow Jobs</h3>
+        <div id="unassigned-list" class="jobs-list"></div>
+      </div>
+
+      <div id="teams-grid" class="teams-grid"></div>
+    </div>
+
+    <!-- TAB 2: CREWS & VEHICLES -->
+    <div id="tab-crews" style="display:none;">
+      <div class="panel">
+        <h3>👥 Crew Roster (Click any worker to toggle Active / Sick)</h3>
+        <div id="crews-manage-grid" class="teams-grid"></div>
+        <div style="margin-top:14px;">
+          <strong style="font-size:0.86rem;">Backup Floaters (Unassigned Workers):</strong>
+          <div id="floaters-list" class="crew-list" style="margin-top:8px;"></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3>🚚 Trucks & Van Fleet</h3>
+        <div id="fleet-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+
+      <div style="text-align:right;">
+        <button class="danger" onclick="resetDemo()">↺ Reset Demo Schedule</button>
+      </div>
+    </div>
+
+    <!-- TAB 3: ACTIVITY LOG -->
+    <div id="tab-logs" style="display:none;">
+      <div class="panel">
+        <h3>📋 Dispatch Activity Log</h3>
+        <div id="logs-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Job Modal -->
+  <div id="job-modal" class="modal-backdrop">
+    <div class="modal">
+      <h3>+ Add Client Job</h3>
+
+      <div style="font-size:0.78rem;color:var(--muted);margin-bottom:6px;">Quick 1-Click Templates:</div>
+      <div class="templates-row">
+        <button class="small" onclick="applyTemplate('mowing', 60, 3, 'truck', 'mower_trailer')">🌿 Lawn Mowing</button>
+        <button class="small" onclick="applyTemplate('hedging', 75, 3, 'any', '')">✂️ Hedge Trim</button>
+        <button class="small" onclick="applyTemplate('tree_work', 120, 4, 'truck', 'chipper')">🌳 Tree + Chipper</button>
+        <button class="small" onclick="applyTemplate('planting', 90, 3, 'van', '')">🌷 Garden Beds</button>
+      </div>
+
+      <div class="form-grid">
+        <label class="full">Client Name <input id="j-client" placeholder="e.g. Mrs. Alvarez" /></label>
+        <label class="full">Address <input id="j-address" placeholder="e.g. 55 River Rd" /></label>
+        <label>Zone / Area
+          <select id="j-zone">
+            <option>Oakwood</option>
+            <option>Riverside</option>
+            <option>Maple Grove</option>
+            <option>Downtown</option>
+            <option>Central</option>
+          </select>
+        </label>
+        <label>Job Type
+          <select id="j-type" onchange="toggleCustomJobType()">
+            <option value="mowing">Mowing</option>
+            <option value="hedging">Hedging</option>
+            <option value="tree_work">Tree Work</option>
+            <option value="planting">Planting</option>
+            <option value="pruning">Pruning</option>
+            <option value="weeding">Weeding</option>
+            <option value="cleanup">Cleanup</option>
+            <option value="other">Other (type your own)...</option>
+          </select>
+        </label>
+        <label id="j-type-custom-wrap" class="full" style="display:none;">
+          Custom Job Type <input id="j-type-custom" placeholder="e.g. Sod installation, Gutter cleaning, Leaf removal..." />
+        </label>
+        <label>Duration (minutes) <input id="j-dur" type="number" value="60" min="15" step="15" /></label>
+        <label>Workers Needed <input id="j-workers" type="number" value="3" min="1" max="6" /></label>
+        <label>Required Vehicle
+          <select id="j-vehicle">
+            <option value="any">Any (Truck or Van)</option>
+            <option value="truck">Truck Required</option>
+            <option value="van">Van Required</option>
+          </select>
+        </label>
+        <label>Required Equipment
+          <select id="j-equip">
+            <option value="">None / Standard</option>
+            <option value="mower_trailer">Mower Trailer</option>
+            <option value="chipper">Chipper</option>
+            <option value="pruners">Pruners</option>
+          </select>
+        </label>
+        <label>Client Window
+          <select id="j-window">
+            <option value="">Anytime (8 AM – 5 PM)</option>
+            <option value="480-720">Morning (8 AM – 12 PM)</option>
+            <option value="720-1020">Afternoon (12 PM – 5 PM)</option>
+          </select>
+        </label>
+        <label>Priority
+          <select id="j-prio">
+            <option value="normal">Normal</option>
+            <option value="high">High</option>
+            <option value="vip">VIP</option>
+          </select>
+        </label>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+        <button onclick="closeAddJob()">Cancel</button>
+        <button class="primary" onclick="submitAddJob()">Add & Auto-Schedule</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Crew Routes Modal -->
+  <div id="routes-modal" class="modal-backdrop">
+    <div class="modal">
+      <h3>📋 Daily Crew Routes</h3>
+      <div id="routes-content"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+        <button onclick="window.print()">🖨️ Print</button>
+        <button class="primary" onclick="document.getElementById('routes-modal').style.display='none'">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Optional Auth Modal -->
+  <div id="auth-modal" class="modal-backdrop">
+    <div class="modal">
+      <h3>🔒 GardenFlow Access</h3>
+      <div class="form-grid">
+        <label id="pw-wrap" class="full" style="display:none;">Company Password <input id="auth-pw" type="password" /></label>
+        <label id="gum-wrap" class="full" style="display:none;">Gumroad License Key <input id="auth-gum" placeholder="XXXXXXXX-XXXXXXXX-..." /></label>
+      </div>
+      <div id="auth-err" style="color:var(--red);font-size:0.82rem;margin-top:6px;"></div>
+      <div style="display:flex;justify-content:flex-end;margin-top:12px;">
+        <button class="primary" onclick="verifyAuth()">Unlock</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let boardData = null;
+
+    if (localStorage.getItem("gf_tip_dismissed")) {
+      document.getElementById("welcome-tip").style.display = "none";
+    }
+    function dismissTip() {
+      localStorage.setItem("gf_tip_dismissed", "1");
+      document.getElementById("welcome-tip").style.display = "none";
+    }
+
+    function switchTab(tab, btn) {
+      document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      document.getElementById("tab-schedule").style.display = tab === "schedule" ? "block" : "none";
+      document.getElementById("tab-crews").style.display = tab === "crews" ? "block" : "none";
+      document.getElementById("tab-logs").style.display = tab === "logs" ? "block" : "none";
+    }
+
+    function currentDate() {
+      const el = document.getElementById("date-picker");
+      if (!el.value) el.value = new Date().toISOString().slice(0, 10);
+      return el.value;
+    }
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, {
+        headers: { "Content-Type": "application/json" },
+        ...opts,
+      });
+      if (res.status === 401) {
+        location.reload();
+        return;
+      }
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: "Request failed" }));
+        throw new Error(err.detail || "Request failed");
+      }
+      return res.json();
+    }
+
+    function showAIResponse(msg, isError = false) {
+      const el = document.getElementById("ai-response");
+      el.style.display = "block";
+      el.style.background = isError ? "var(--red-soft)" : "var(--blue-soft)";
+      el.style.color = isError ? "var(--red)" : "#1e3a8a";
+      el.textContent = msg;
+    }
+
+    function usePrompt(txt) {
+      document.getElementById("ai-input").value = txt;
+      sendAI();
+    }
+
+    async function sendAI() {
+      const input = document.getElementById("ai-input");
+      const prompt = input.value.trim();
+      if (!prompt) return;
+      showAIResponse("Updating schedule...");
+      try {
+        const res = await api("/api/dispatch/ai", {
+          method: "POST",
+          body: JSON.stringify({ prompt, target_date: currentDate() }),
+        });
+        showAIResponse((res.ok ? "✅ " : "⚠️ ") + res.summary, !res.ok);
+        if (res.ok) input.value = "";
+        await loadBoard();
+      } catch (e) {
+        showAIResponse("Error: " + e.message, true);
+      }
+    }
+
+    async function toggleWorker(w) {
+      const next = w.status === "sick" ? "active" : "sick";
+      const res = await api(`/api/workers/${w.id}/status`, {
+        method: "POST",
+        body: JSON.stringify({ status: next, target_date: currentDate() }),
+      });
+      showAIResponse(res.summary);
+      await loadBoard();
+    }
+
+    async function setDelay(teamId, mins) {
+      const res = await api(`/api/teams/${teamId}/delay`, {
+        method: "POST",
+        body: JSON.stringify({ delay_minutes: mins, target_date: currentDate() }),
+      });
+      showAIResponse(res.summary);
+      await loadBoard();
+    }
+
+    async function setStartLocation(teamId, startZone) {
+      const res = await api(`/api/teams/${teamId}/start-location`, {
+        method: "POST",
+        body: JSON.stringify({ start_zone: startZone, target_date: currentDate() }),
+      });
+      showAIResponse("📍 " + res.summary);
+      await loadBoard();
+    }
+
+    async function toggleVehicle(vehicleId, currentStatus) {
+      const next = currentStatus === "available" ? "maintenance" : "available";
+      const res = await api(`/api/vehicles/${vehicleId}/status`, {
+        method: "POST",
+        body: JSON.stringify({ status: next, target_date: currentDate() }),
+      });
+      showAIResponse(res.summary);
+      await loadBoard();
+    }
+
+    async function updateJob(jobId, payload) {
+      await api(`/api/jobs/${jobId}/update`, {
+        method: "POST",
+        body: JSON.stringify({ ...payload, target_date: currentDate() }),
+      });
+      await loadBoard();
+    }
+
+    async function rebalanceAll() {
+      const res = await api(`/api/rebalance?target_date=${currentDate()}`, { method: "POST" });
+      showAIResponse("⚡ " + res.summary);
+      await loadBoard();
+    }
+
+    async function undoLast() {
+      const res = await api("/api/undo", { method: "POST" });
+      showAIResponse((res.ok ? "↩️ " : "⚠️ ") + res.summary, !res.ok);
+      await loadBoard();
+    }
+
+    async function rainOutDay() {
+      const res = await api("/api/rain-out", {
+        method: "POST",
+        body: JSON.stringify({ from_date: currentDate() }),
+      });
+      if (res.ok && res.to_date) {
+        document.getElementById("date-picker").value = res.to_date;
+      }
+      showAIResponse("🌧️ " + res.summary, !res.ok);
+      await loadBoard();
+    }
+
+    async function openRoutesModal() {
+      const data = await api(`/api/routes?target_date=${currentDate()}`);
+      document.getElementById("routes-content").innerHTML = data.routes.map(r => `
+        <div class="route-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>${r.team_name}</strong>
+            <button class="small" onclick='navigator.clipboard.writeText(${JSON.stringify(r.text)})'>Copy</button>
+          </div>
+          <pre>${r.text}</pre>
+        </div>
+      `).join("");
+      document.getElementById("routes-modal").style.display = "flex";
+    }
+
+    async function resetDemo() {
+      await api(`/api/demo/reset?target_date=${currentDate()}`, { method: "POST" });
+      showAIResponse("↺ Demo schedule reset.");
+      await loadBoard();
+    }
+
+    function openAddJob() { document.getElementById("job-modal").style.display = "flex"; }
+    function closeAddJob() { document.getElementById("job-modal").style.display = "none"; }
+
+    function toggleCustomJobType() {
+      const isOther = document.getElementById("j-type").value === "other";
+      document.getElementById("j-type-custom-wrap").style.display = isOther ? "flex" : "none";
+    }
+
+    function applyTemplate(type, dur, workers, vehicle, equip) {
+      document.getElementById("j-type").value = type;
+      toggleCustomJobType();
+      document.getElementById("j-dur").value = dur;
+      document.getElementById("j-workers").value = workers;
+      document.getElementById("j-vehicle").value = vehicle;
+      document.getElementById("j-equip").value = equip;
+    }
+
+    async function submitAddJob() {
+      const winVal = document.getElementById("j-window").value;
+      const [ws, we] = winVal ? winVal.split("-").map(Number) : [null, null];
+      const selectedType = document.getElementById("j-type").value;
+      const customType = document.getElementById("j-type-custom").value.trim();
+      const jtype = selectedType === "other" ? (customType || "custom") : selectedType;
+
+      const payload = {
+        client_name: document.getElementById("j-client").value.trim() || "New Client",
+        address: document.getElementById("j-address").value.trim() || "TBD",
+        zone: document.getElementById("j-zone").value,
+        job_type: jtype,
+        duration_minutes: parseInt(document.getElementById("j-dur").value, 10) || 60,
+        required_workers: parseInt(document.getElementById("j-workers").value, 10) || 3,
+        required_vehicle_type: document.getElementById("j-vehicle").value,
+        required_equipment: document.getElementById("j-equip").value,
+        required_skill: selectedType === "other" ? "" : jtype,
+        window_start: ws,
+        window_end: we,
+        priority: document.getElementById("j-prio").value,
+        scheduled_date: currentDate(),
+      };
+      const res = await api("/api/jobs", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      closeAddJob();
+      showAIResponse("✅ " + res.summary);
+      await loadBoard();
+    }
+
+    function renderJobCard(j, teams) {
+      const vBadge = j.required_vehicle_type !== "any"
+        ? `<span class="badge ${j.required_vehicle_type}">${j.required_vehicle_type}</span>`
+        : "";
+      const eqBadge = j.required_equipment ? `<span class="badge">${j.required_equipment}</span>` : "";
+      const winBadge = j.window_formatted ? `<span class="badge win">⏰ ${j.window_formatted}</span>` : "";
+      const pBadge = j.priority !== "normal" ? `<span class="badge vip">${j.priority}</span>` : "";
+      const teamOptions = teams.map(t =>
+        `<option value="${t.id}" ${j.assigned_team_id === t.id ? "selected" : ""}>${t.name}</option>`
+      ).join("");
+
+      return `
+        <div class="job-card ${j.status}">
+          <div class="job-top">
+            <span>${j.client_name}</span>
+            <span>${j.start_formatted}${j.end_formatted ? " – " + j.end_formatted : ""}</span>
+          </div>
+          <div class="job-meta">
+            ${j.address} • ${j.zone} • <strong>${j.job_type}</strong> (${j.duration_minutes}m)
+          </div>
+          <div>${vBadge}${eqBadge}${winBadge}${pBadge}</div>
+          <div class="job-actions">
+            <select onchange="updateJob(${j.id}, {team_id: parseInt(this.value, 10)})">
+              <option value="0" ${!j.assigned_team_id ? "selected" : ""}>Unassigned</option>
+              ${teamOptions}
+            </select>
+            ${j.status !== "completed"
+              ? `<button class="small" onclick="updateJob(${j.id}, {status:'completed'})">✓ Done</button>`
+              : `<button class="small" onclick="updateJob(${j.id}, {status:'scheduled'})">Reopen</button>`}
+          </div>
+        </div>
+      `;
+    }
+
+    async function loadBoard() {
+      boardData = await api(`/api/board?target_date=${currentDate()}`);
+      document.getElementById("undo-btn").disabled = !boardData.can_undo;
+
+      // Warnings (only show if there's an actual issue, otherwise keep clean!)
+      const wBox = document.getElementById("warnings-box");
+      if (boardData.warnings.length === 0) {
+        wBox.innerHTML = "";
+      } else {
+        wBox.innerHTML = boardData.warnings
+          .map(w => `<div class="alert ${w.level}">${w.level === "critical" ? "🚨" : "⚠️"} ${w.message}</div>`)
+          .join("");
+      }
+
+      // Unassigned jobs
+      const unassigned = boardData.jobs.filter(j => !j.assigned_team_id || j.status === "unassigned");
+      const uPanel = document.getElementById("unassigned-panel");
+      if (unassigned.length > 0) {
+        uPanel.style.display = "block";
+        document.getElementById("unassigned-list").innerHTML = unassigned
+          .map(j => renderJobCard(j, boardData.teams))
+          .join("");
+      } else {
+        uPanel.style.display = "none";
+      }
+
+      // Clean Schedule Grid
+      document.getElementById("teams-grid").innerHTML = boardData.teams.map(t => {
+        const teamJobs = boardData.jobs.filter(j => j.assigned_team_id === t.id);
+        const activeCount = t.workers.filter(w => w.status === "active").length;
+        const vText = t.vehicle ? `${t.vehicle.vehicle_type === "truck" ? "🚚" : "🚐"} ${t.vehicle.name.split("(")[0].trim()}` : "❌ No Vehicle";
+
+        return `
+          <div class="team-card">
+            <div class="team-header">
+              <div>
+                <h2 class="team-title">${t.name}</h2>
+                <div class="team-sub">${t.home_zone} • ${vText} • ${activeCount}/${t.workers.length} crew</div>
+              </div>
+              <span class="badge">${teamJobs.length} jobs</span>
+            </div>
+
+            <div class="team-quick-controls">
+              <span>Delay: <strong>${t.delay_minutes}m</strong></span>
+              <div>
+                <button class="small" onclick="setDelay(${t.id}, ${t.delay_minutes + 30})">+30m</button>
+                ${t.delay_minutes > 0 ? `<button class="small" onclick="setDelay(${t.id}, 0)">Clear</button>` : ""}
+              </div>
+            </div>
+
+            <div class="jobs-list">
+              ${teamJobs.length ? teamJobs.map(j => renderJobCard(j, boardData.teams)).join("") : `<div style="color:var(--muted);font-size:0.84rem;">No jobs scheduled.</div>`}
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      // Crews & Vehicles Tab
+      const zones = ["Central", "Oakwood", "Riverside", "Maple Grove", "Downtown"];
+      document.getElementById("crews-manage-grid").innerHTML = boardData.teams.map(t => `
+        <div class="team-card">
+          <div class="team-header">
+            <div>
+              <h2 class="team-title">${t.name}</h2>
+              <div class="team-sub">Morning Start:
+                <select style="font-size:0.78rem;padding:2px 6px;border-radius:6px;border:1px solid var(--border);" onchange="setStartLocation(${t.id}, this.value)">
+                  ${zones.map(z => `<option value="${z}" ${t.home_zone === z ? "selected" : ""}>${z}</option>`).join("")}
+                </select>
+              </div>
+            </div>
+          </div>
+          <div class="crew-list">
+            ${t.workers.map(w => `
+              <span class="worker-tag ${w.status === "sick" ? "sick" : ""}" title="Skills: ${w.skills}" onclick='toggleWorker(${JSON.stringify(w)})'>
+                ${w.can_drive ? "🚗 " : ""}${w.name}
+              </span>
+            `).join("")}
+          </div>
+          <div style="font-size:0.78rem;background:#f8faf8;border:1px solid var(--border);border-radius:8px;padding:8px;">
+            <strong>📦 Pack in ${t.vehicle ? t.vehicle.name.split("(")[0].trim() : "Vehicle"}:</strong><br/>
+            <span style="color:var(--muted);">${t.packing_list && t.packing_list.length ? t.packing_list.join(" • ") : "No jobs assigned today"}</span>
+          </div>
+        </div>
+      `).join("");
+
+      document.getElementById("fleet-list").innerHTML = boardData.vehicles.map(v => `
+        <div class="vehicle-pill ${v.status !== "available" ? "broken" : ""}">
+          <span>${v.vehicle_type === "truck" ? "🚚" : "🚐"} <strong>${v.name}</strong> (${v.capacity} seats) — ${v.team_name} • <em>${v.status}</em></span>
+          <button class="small" onclick="toggleVehicle(${v.id}, '${v.status}')">${v.status === "available" ? "Mark Down" : "Set Available"}</button>
+        </div>
+      `).join("");
+
+      document.getElementById("floaters-list").innerHTML = boardData.floaters.length
+        ? boardData.floaters.map(w => `<span class="worker-tag ${w.status === "sick" ? "sick" : ""}" onclick='toggleWorker(${JSON.stringify(w)})'>${w.can_drive ? "🚗 " : ""}${w.name}</span>`).join("")
+        : `<span style="font-size:0.82rem;color:var(--muted);">No unassigned floaters right now.</span>`;
+
+      document.getElementById("logs-list").innerHTML = boardData.logs.map(l => `
+        <div class="log-item"><strong>[${l.event_type}]</strong> ${l.description}</div>
+      `).join("");
+    }
+
+    async function checkAuthAndInit() {
+      currentDate();
+      const cfg = await api("/api/auth/config");
+      if (!cfg.authenticated) {
+        document.getElementById("pw-wrap").style.display = cfg.password_required ? "flex" : "none";
+        document.getElementById("gum-wrap").style.display = cfg.gumroad_required ? "flex" : "none";
+        document.getElementById("auth-modal").style.display = "flex";
+        return;
+      }
+      await loadBoard();
+    }
+
+    async function verifyAuth() {
+      const password = document.getElementById("auth-pw").value;
+      const license_key = document.getElementById("auth-gum").value;
+      try {
+        await api("/api/auth/verify", {
+          method: "POST",
+          body: JSON.stringify({ password, license_key }),
+        });
+        document.getElementById("auth-modal").style.display = "none";
+        await loadBoard();
+      } catch (e) {
+        document.getElementById("auth-err").textContent = e.message;
+      }
+    }
+
+    checkAuthAndInit();
+  </script>
+</body>
+</html>

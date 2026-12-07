@@ -1,0 +1,205 @@
+import asyncio
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.ai_dispatch import process_dispatch_command
+from app.database import Base
+from app.models import Job, Team, Vehicle, Worker
+from app.scheduler import (
+    WORK_END,
+    get_warnings,
+    handle_rain_out,
+    handle_sick_call,
+    handle_team_delay,
+    handle_vehicle_issue,
+    undo_last_change,
+)
+from app.seed import seed_demo_data
+
+
+@pytest.fixture()
+def db():
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine)
+    session = Session()
+    seed_demo_data(session, target_date="2026-12-07")
+    yield session
+    session.close()
+
+
+def test_sick_call_deploys_floater_and_keeps_jobs_covered(db):
+    carlos = db.query(Worker).filter(Worker.name.like("Carlos%")).first()
+    assert carlos is not None
+    res = handle_sick_call(db, carlos.id, "2026-12-07")
+    db.refresh(carlos)
+    assert carlos.status == "sick"
+    assert "Mateo Ruiz" in res["summary"]
+    unassigned = db.query(Job).filter(Job.status == "unassigned").all()
+    assert len(unassigned) == 0
+
+
+def test_team_delay_offloads_overtime_jobs(db):
+    team_alpha = db.query(Team).filter(Team.name == "Team Alpha").first()
+    res = handle_team_delay(db, team_alpha.id, 300, "2026-12-07")
+    assert "pushed past 4:00 PM" in res["summary"]
+    alpha_jobs = db.query(Job).filter(Job.assigned_team_id == team_alpha.id).all()
+    for j in alpha_jobs:
+        assert (j.start_minute + j.duration_minutes) <= WORK_END
+
+
+def test_vehicle_breakdown_respects_equipment_and_truck_vs_van(db):
+    spare = db.query(Vehicle).filter(Vehicle.name.like("Truck 4%")).first()
+    spare.status = "maintenance"
+    db.commit()
+
+    truck3 = db.query(Vehicle).filter(Vehicle.name.like("Truck 3%")).first()
+    res = handle_vehicle_issue(db, truck3.id, "2026-12-07", "maintenance")
+    assert "No spare vehicle available" in res["summary"]
+
+    # Van team must never receive truck-required jobs
+    van_team = db.query(Team).join(Vehicle).filter(Vehicle.vehicle_type == "van").first()
+    for j in db.query(Job).filter(Job.assigned_team_id == van_team.id).all():
+        assert j.required_vehicle_type != "truck"
+
+
+def test_seat_capacity_warning_triggered(db):
+    team_alpha = db.query(Team).filter(Team.name == "Team Alpha").first()
+    # Team Alpha has 5 active workers; assign them to 4-seat Truck 4
+    truck4 = db.query(Vehicle).filter(Vehicle.name.like("Truck 4%")).first()
+    team_alpha.vehicle_id = truck4.id
+    db.commit()
+    warnings = get_warnings(db, "2026-12-07")
+    assert any("only seats 4" in w["message"] for w in warnings)
+
+
+def test_undo_restores_previous_state(db):
+    carlos = db.query(Worker).filter(Worker.name.like("Carlos%")).first()
+    handle_sick_call(db, carlos.id, "2026-12-07")
+    db.refresh(carlos)
+    assert carlos.status == "sick"
+
+    undo_res = undo_last_change(db)
+    assert undo_res["ok"] is True
+    db.refresh(carlos)
+    assert carlos.status == "active"
+
+
+def test_rain_out_moves_remaining_jobs_to_next_day(db):
+    res = handle_rain_out(db, "2026-12-07", "2026-12-08")
+    assert res["ok"] is True
+    assert res["moved_count"] == 12
+    assert db.query(Job).filter(Job.scheduled_date == "2026-12-07").count() == 0
+    assert db.query(Job).filter(Job.scheduled_date == "2026-12-08").count() == 12
+
+
+def test_ai_fallback_parser_handles_sick_and_delay(db):
+    res = asyncio.run(process_dispatch_command(db, "Marcus called in sick today", "2026-12-07"))
+    assert res["ok"] is True
+    marcus = db.query(Worker).filter(Worker.name.like("Marcus%")).first()
+    assert marcus.status == "sick"
+
+    res2 = asyncio.run(process_dispatch_command(db, "Team Bravo is running 45 minutes behind", "2026-12-07"))
+    assert res2["ok"] is True
+    bravo = db.query(Team).filter(Team.name == "Team Bravo").first()
+    assert bravo.delay_minutes == 45
+
+
+def test_server_side_auth_enforced_when_password_set(monkeypatch):
+    monkeypatch.setenv("APP_PASSWORD", "dad123")
+    from app.main import app
+
+    client = TestClient(app)
+    r = client.get("/api/board")
+    assert r.status_code == 401
+
+    r_bad = client.post("/api/auth/verify", json={"password": "wrong"})
+    assert r_bad.status_code == 401
+
+    r_ok = client.post("/api/auth/verify", json={"password": "dad123"})
+    assert r_ok.status_code == 200
+    assert client.get("/api/board").status_code == 200
+
+
+def test_route_optimization_clusters_zones_without_backtracking(db):
+    from app.scheduler import rebalance_schedule
+
+    team_alpha = db.query(Team).filter(Team.name == "Team Alpha").first()
+    # Clear existing jobs on 2026-12-10 and create ping-ponging B -> C -> B -> C jobs on Team Alpha (home_zone=Oakwood)
+    for idx, zone in enumerate(["Riverside", "Oakwood", "Riverside", "Oakwood"]):
+        db.add(
+            Job(
+                client_name=f"Client {idx} ({zone})",
+                address=f"{100 + idx} Main",
+                zone=zone,
+                job_type="mowing",
+                duration_minutes=45,
+                required_workers=3,
+                required_vehicle_type="truck",
+                scheduled_date="2026-12-10",
+                start_minute=480 + idx * 60,
+                assigned_team_id=team_alpha.id,
+                status="scheduled",
+            )
+        )
+    db.commit()
+
+    rebalance_schedule(db, "2026-12-10", reason="Test route clustering")
+    ordered = (
+        db.query(Job)
+        .filter(Job.assigned_team_id == team_alpha.id, Job.scheduled_date == "2026-12-10")
+        .order_by(Job.start_minute.asc())
+        .all()
+    )
+    zones = [j.zone for j in ordered]
+    assert zones == ["Oakwood", "Oakwood", "Riverside", "Riverside"]
+
+
+def test_morning_start_location_adds_commute_and_packing_list(db):
+    from app.scheduler import get_team_packing_list, rebalance_schedule
+
+    team_alpha = db.query(Team).filter(Team.name == "Team Alpha").first()
+    # Change Team Alpha's morning start location to Riverside (away from Oakwood jobs)
+    team_alpha.home_zone = "Riverside"
+    db.commit()
+
+    rebalance_schedule(db, "2026-12-07", reason="Changed morning start")
+    first_job = (
+        db.query(Job)
+        .filter(Job.assigned_team_id == team_alpha.id, Job.scheduled_date == "2026-12-07")
+        .order_by(Job.start_minute.asc())
+        .first()
+    )
+    # Since Team Alpha started in Riverside and first job is in Oakwood, start_minute > 480 (8:00 AM)
+    assert first_job.start_minute > 480
+
+    alpha_jobs = db.query(Job).filter(Job.assigned_team_id == team_alpha.id, Job.scheduled_date == "2026-12-07").all()
+    packing = get_team_packing_list(alpha_jobs)
+    assert "Mower Trailer" in packing
+    assert "Commercial Mowers" in packing
+
+
+def test_daily_break_buffer_reserves_60m_for_lunch_and_breaks(db):
+    team_alpha = db.query(Team).filter(Team.name == "Team Alpha").first()
+    # Add a late job finishing at 4:30 PM (990) — before 5 PM, but leaves only 30m instead of 60m for breaks
+    db.add(
+        Job(
+            client_name="Late Afternoon Client",
+            address="999 Oakwood Ave",
+            zone="Oakwood",
+            job_type="mowing",
+            duration_minutes=60,
+            required_workers=3,
+            required_vehicle_type="truck",
+            scheduled_date="2026-12-07",
+            start_minute=930,
+            assigned_team_id=team_alpha.id,
+            status="scheduled",
+        )
+    )
+    db.commit()
+
+    warnings = get_warnings(db, "2026-12-07")
+    assert any("30m lunch + two 15m breaks" in w["message"] for w in warnings)

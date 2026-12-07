@@ -1,0 +1,639 @@
+from __future__ import annotations
+
+import json
+from datetime import date, timedelta
+from sqlalchemy.orm import Session
+from app.models import EventLog, Job, Team, Vehicle, Worker
+
+WORK_START = 8 * 60            # 8:00 AM (480)
+WORK_END = 17 * 60             # 5:00 PM (1020)
+DAILY_BREAK_BUFFER = 30 + 15 + 15  # 60m flex buffer (30m lunch + two 15m breaks, not fixed on timeline)
+EFFECTIVE_WORK_END = WORK_END - DAILY_BREAK_BUFFER  # 4:00 PM (960) so crews have time for breaks
+TRAVEL_SAME_ZONE = 12          # minutes
+TRAVEL_DIFF_ZONE = 25          # fallback minutes for unknown zones
+
+# Approximate (x, y) coordinates in minutes-of-driving for realistic closer-first routing
+ZONE_COORDS: dict[str, tuple[int, int]] = {
+    "central": (0, 0),
+    "downtown": (2, 1),
+    "oakwood": (-8, 6),
+    "riverside": (10, -4),
+    "maple grove": (-12, -10),
+}
+
+PRIORITY_RANK = {"vip": 3, "high": 2, "normal": 1}
+
+JOB_GEAR_MAP: dict[str, list[str]] = {
+    "mowing": ["Commercial Mowers", "String Trimmers", "Leaf Blower"],
+    "hedging": ["Hedge Trimmers", "Cleanup Tarps", "Step Ladder"],
+    "tree_work": ["Chainsaws", "Pole Saw", "Climbing/Safety Gear"],
+    "planting": ["Shovels & Trowels", "Watering Cans", "Mulch/Soil"],
+    "pruning": ["Hand Pruners", "Loppers", "Debris Bags"],
+    "weeding": ["Weeding Tools", "Green-Waste Bags", "Knee Pads"],
+    "cleanup": ["Rakes", "Tarps", "Debris Bins"],
+}
+
+
+def get_team_packing_list(jobs: list[Job]) -> list[str]:
+    """Build a deduplicated morning truck/van packing checklist from a team's assigned jobs."""
+    items: list[str] = []
+    seen: set[str] = set()
+
+    def add_item(label: str) -> None:
+        key = label.strip().lower()
+        if key and key not in seen:
+            seen.add(key)
+            items.append(label.strip())
+
+    for j in jobs:
+        if j.status == "completed":
+            continue
+        if j.required_equipment:
+            for eq in j.required_equipment.split(","):
+                add_item(eq.replace("_", " ").title())
+        jtype = (j.job_type or "").strip().lower()
+        if jtype in JOB_GEAR_MAP:
+            for gear in JOB_GEAR_MAP[jtype]:
+                add_item(gear)
+        elif jtype:
+            add_item(f"Gear for: {j.job_type}")
+    return items
+
+
+def travel_minutes(zone_a: str | None, zone_b: str | None) -> int:
+    """Estimate drive time between two zones; same zone is always shortest."""
+    za = (zone_a or "central").strip().lower()
+    zb = (zone_b or "central").strip().lower()
+    if za == zb:
+        return TRAVEL_SAME_ZONE
+    ca = ZONE_COORDS.get(za)
+    cb = ZONE_COORDS.get(zb)
+    if ca and cb:
+        dist = ((ca[0] - cb[0]) ** 2 + (ca[1] - cb[1]) ** 2) ** 0.5
+        return max(15, min(40, int(round(12 + dist * 1.1))))
+    return TRAVEL_DIFF_ZONE
+
+
+def fmt_time(minutes: int | None) -> str:
+    if minutes is None:
+        return "Unscheduled"
+    h = (minutes // 60) % 24
+    m = minutes % 60
+    ampm = "AM" if h < 12 else "PM"
+    h12 = h if 1 <= h <= 12 else (12 if h == 0 else h - 12)
+    return f"{h12}:{m:02d} {ampm}"
+
+
+def active_workers(team: Team) -> list[Worker]:
+    return [w for w in team.workers if w.status == "active"]
+
+
+def has_driver(team: Team) -> bool:
+    return any(w.can_drive for w in active_workers(team))
+
+
+def vehicle_matches(team: Team, required_type: str) -> bool:
+    v = team.vehicle
+    if not v or v.status != "available":
+        return False
+    if required_type and required_type != "any":
+        return v.vehicle_type == required_type
+    return True
+
+
+def has_equipment(team: Team, required_equipment: str) -> bool:
+    if not required_equipment:
+        return True
+    v = team.vehicle
+    if not v or v.status != "available":
+        return False
+    eq_set = {e.strip().lower() for e in (v.equipment or "").split(",") if e.strip()}
+    return required_equipment.strip().lower() in eq_set
+
+
+def has_skill(team: Team, required_skill: str) -> bool:
+    if not required_skill:
+        return True
+    req = required_skill.strip().lower()
+    for w in active_workers(team):
+        skills = {s.strip().lower() for s in (w.skills or "").split(",") if s.strip()}
+        if req in skills:
+            return True
+    return False
+
+
+def can_team_do_job(team: Team, job: Job) -> tuple[bool, str]:
+    if not team.active:
+        return False, "Team is inactive"
+    if not team.vehicle or team.vehicle.status != "available":
+        return False, "No available vehicle"
+    if not vehicle_matches(team, job.required_vehicle_type):
+        return False, f"Requires {job.required_vehicle_type}, team has {team.vehicle.vehicle_type}"
+    if not has_equipment(team, job.required_equipment):
+        return False, f"Vehicle lacks {job.required_equipment}"
+    workers = active_workers(team)
+    if not has_driver(team):
+        return False, "No active driver on team"
+    if len(workers) < job.required_workers:
+        return False, f"Needs {job.required_workers} workers, only {len(workers)} active"
+    if not has_skill(team, job.required_skill):
+        return False, f"No active worker with skill: {job.required_skill}"
+    return True, "OK"
+
+
+def capture_snapshot(db: Session) -> str:
+    """Serialize current schedule & fleet state for 1-click Undo."""
+    snap = {
+        "vehicles": [
+            {"id": v.id, "status": v.status}
+            for v in db.query(Vehicle).all()
+        ],
+        "teams": [
+            {"id": t.id, "vehicle_id": t.vehicle_id, "delay_minutes": t.delay_minutes, "active": t.active}
+            for t in db.query(Team).all()
+        ],
+        "workers": [
+            {"id": w.id, "status": w.status, "team_id": w.team_id}
+            for w in db.query(Worker).all()
+        ],
+        "jobs": [
+            {
+                "id": j.id,
+                "scheduled_date": j.scheduled_date,
+                "start_minute": j.start_minute,
+                "assigned_team_id": j.assigned_team_id,
+                "status": j.status,
+            }
+            for j in db.query(Job).all()
+        ],
+    }
+    return json.dumps(snap)
+
+
+def undo_last_change(db: Session) -> dict:
+    """Restore the most recent schedule snapshot stored in EventLog."""
+    logs = db.query(EventLog).order_by(EventLog.id.desc()).all()
+    target_log = next((l for l in logs if l.details and l.details.startswith("{")), None)
+    if not target_log:
+        return {"ok": False, "summary": "Nothing to undo."}
+
+    snap = json.loads(target_log.details)
+    for v_data in snap.get("vehicles", []):
+        v = db.query(Vehicle).filter(Vehicle.id == v_data["id"]).first()
+        if v:
+            v.status = v_data["status"]
+    for t_data in snap.get("teams", []):
+        t = db.query(Team).filter(Team.id == t_data["id"]).first()
+        if t:
+            t.vehicle_id = t_data["vehicle_id"]
+            t.delay_minutes = t_data["delay_minutes"]
+            t.active = t_data["active"]
+    for w_data in snap.get("workers", []):
+        w = db.query(Worker).filter(Worker.id == w_data["id"]).first()
+        if w:
+            w.status = w_data["status"]
+            w.team_id = w_data["team_id"]
+    for j_data in snap.get("jobs", []):
+        j = db.query(Job).filter(Job.id == j_data["id"]).first()
+        if j:
+            j.scheduled_date = j_data["scheduled_date"]
+            j.start_minute = j_data["start_minute"]
+            j.assigned_team_id = j_data["assigned_team_id"]
+            j.status = j_data["status"]
+
+    undone_desc = target_log.description
+    db.delete(target_log)
+    db.add(EventLog(event_type="undo", description=f"Undid: {undone_desc}", details=""))
+    db.commit()
+    return {"ok": True, "summary": f"Undid last change: {undone_desc}"}
+
+
+def _order_team_jobs_by_route(team: Team, jobs: list[Job]) -> list[Job]:
+    """
+    Order a team's non-completed jobs to minimize backtracking:
+    - Keeps completed/in-progress jobs in place.
+    - Starts from the last fixed job's zone (or team.home_zone).
+    - Groups all jobs in the current/closest zone together before moving to the next zone,
+      while respecting tight client time windows (window_end).
+    """
+    fixed = [j for j in jobs if j.status in ("completed", "in_progress")]
+    remaining = [j for j in jobs if j.status not in ("completed", "in_progress")]
+    if len(remaining) <= 1:
+        return fixed + remaining
+
+    current_zone = fixed[-1].zone if fixed else team.home_zone
+    ordered: list[Job] = []
+
+    while remaining:
+        # Pick the best next job: strongly prefer staying in current_zone,
+        # then closest zone, while prioritizing tight window_end deadlines.
+        def score_job(j: Job) -> tuple[int, int, int, int]:
+            same_zone_penalty = 0 if (j.zone or "").lower() == (current_zone or "").lower() else 1
+            drive = travel_minutes(current_zone, j.zone)
+            # If a job has an explicit window_end, prioritize it if it's urgent
+            win_rank = j.window_end if j.window_end is not None else 9999
+            prio_rank = -PRIORITY_RANK.get(j.priority, 1)
+            return (same_zone_penalty, drive, win_rank, prio_rank)
+
+        best = min(remaining, key=score_job)
+        remaining.remove(best)
+        ordered.append(best)
+        current_zone = best.zone
+
+    return fixed + ordered
+
+
+def _cascade_team_times(db: Session, team: Team, target_date: str, optimize_route: bool = False) -> int:
+    """Recalculate non-overlapping start times for a team's jobs, respecting delay_minutes & windows."""
+    jobs = (
+        db.query(Job)
+        .filter(Job.assigned_team_id == team.id, Job.scheduled_date == target_date)
+        .order_by(Job.start_minute.asc().nullslast(), Job.id.asc())
+        .all()
+    )
+    if optimize_route:
+        jobs = _order_team_jobs_by_route(team, jobs)
+
+    cursor = WORK_START + (team.delay_minutes or 0)
+    last_zone = team.home_zone
+
+    for idx, job in enumerate(jobs):
+        if job.status == "completed":
+            end = (job.start_minute or cursor) + job.duration_minutes
+            cursor = max(cursor, end)
+            last_zone = job.zone
+            continue
+
+        if (job.zone or "").lower() == (last_zone or "").lower():
+            travel = 0 if idx == 0 else TRAVEL_SAME_ZONE
+        else:
+            travel = travel_minutes(last_zone, job.zone)
+        start = max(cursor + travel, WORK_START + (team.delay_minutes or 0))
+        if job.window_start is not None:
+            start = max(start, job.window_start)
+        job.start_minute = start
+        if team.delay_minutes and team.delay_minutes > 0 and job.status == "scheduled":
+            job.status = "delayed"
+        elif (not team.delay_minutes or team.delay_minutes == 0) and job.status == "delayed":
+            job.status = "scheduled"
+        cursor = start + job.duration_minutes
+        last_zone = job.zone
+
+    return cursor
+
+
+def get_warnings(db: Session, target_date: str) -> list[dict]:
+    """Return actionable alerts for missing drivers, seat capacity, vehicle issues, windows, overtime, and unassigned jobs."""
+    warnings: list[dict] = []
+    teams = db.query(Team).filter(Team.active.is_(True)).all()
+
+    for team in teams:
+        workers = active_workers(team)
+        if not team.vehicle or team.vehicle.status != "available":
+            vname = team.vehicle.name if team.vehicle else "None"
+            warnings.append({
+                "level": "critical",
+                "team_id": team.id,
+                "message": f"{team.name} has no available vehicle (current: {vname}).",
+            })
+        elif len(workers) > team.vehicle.capacity:
+            warnings.append({
+                "level": "critical",
+                "team_id": team.id,
+                "message": f"{team.name} has {len(workers)} active workers, but {team.vehicle.name} only seats {team.vehicle.capacity}!",
+            })
+
+        if not has_driver(team):
+            warnings.append({
+                "level": "critical",
+                "team_id": team.id,
+                "message": f"{team.name} has no active driver!",
+            })
+        if len(workers) < 2:
+            warnings.append({
+                "level": "warning",
+                "team_id": team.id,
+                "message": f"{team.name} is down to {len(workers)} active worker(s).",
+            })
+        if team.delay_minutes and team.delay_minutes > 0:
+            warnings.append({
+                "level": "warning",
+                "team_id": team.id,
+                "message": f"{team.name} is running {team.delay_minutes} min behind schedule.",
+            })
+
+        team_jobs = [
+            j for j in team.jobs
+            if j.scheduled_date == target_date and j.status != "completed"
+        ]
+        if team_jobs:
+            last_job = max(team_jobs, key=lambda j: (j.start_minute or 0) + j.duration_minutes)
+            end_min = (last_job.start_minute or WORK_START) + last_job.duration_minutes
+            if end_min > WORK_END:
+                over = end_min - WORK_END
+                warnings.append({
+                    "level": "warning",
+                    "team_id": team.id,
+                    "message": f"{team.name} is projected to finish at {fmt_time(end_min)} (+{over}m past 5:00 PM, no room for 60m lunch/breaks).",
+                })
+            elif end_min > EFFECTIVE_WORK_END:
+                left = WORK_END - end_min
+                warnings.append({
+                    "level": "warning",
+                    "team_id": team.id,
+                    "message": f"{team.name} finishes jobs at {fmt_time(end_min)} — only {left}m left before 5:00 PM (needs {DAILY_BREAK_BUFFER}m for 30m lunch + two 15m breaks).",
+                })
+
+    jobs = db.query(Job).filter(Job.scheduled_date == target_date).all()
+    for job in jobs:
+        if job.status == "unassigned" or job.assigned_team_id is None:
+            warnings.append({
+                "level": "critical",
+                "job_id": job.id,
+                "message": f"Unassigned job: {job.client_name} ({job.job_type}, needs {job.required_workers} workers, vehicle: {job.required_vehicle_type}).",
+            })
+        elif job.team:
+            ok, reason = can_team_do_job(job.team, job)
+            if not ok:
+                warnings.append({
+                    "level": "critical",
+                    "job_id": job.id,
+                    "message": f"{job.client_name} assigned to {job.team.name} cannot proceed: {reason}.",
+                })
+            elif job.window_end is not None and job.start_minute is not None and (job.start_minute + job.duration_minutes) > job.window_end and job.status != "completed":
+                warnings.append({
+                    "level": "warning",
+                    "job_id": job.id,
+                    "message": f"{job.client_name} misses client window (ends {fmt_time(job.start_minute + job.duration_minutes)}, window closes {fmt_time(job.window_end)}).",
+                })
+
+    return warnings
+
+
+def rebalance_schedule(db: Session, target_date: str, reason: str = "Manual rebalance", snap: str | None = None) -> dict:
+    """Re-evaluate non-completed jobs for target_date respecting crew, vehicle, equipment, skills, and time windows."""
+    if snap is None:
+        snap = capture_snapshot(db)
+
+    teams = db.query(Team).filter(Team.active.is_(True)).all()
+    jobs = db.query(Job).filter(Job.scheduled_date == target_date).all()
+
+    moved: list[str] = []
+    still_unassigned: list[str] = []
+
+    for job in jobs:
+        if job.status == "completed":
+            continue
+        if job.assigned_team_id is not None and job.team is not None:
+            ok, why = can_team_do_job(job.team, job)
+            if not ok:
+                old_team = job.team.name
+                job.assigned_team_id = None
+                job.status = "unassigned"
+                job.start_minute = None
+                moved.append(f"Pulled {job.client_name} from {old_team} ({why})")
+
+    db.flush()
+
+    team_cursor: dict[int, int] = {}
+    team_last_zone: dict[int, str] = {}
+    for team in teams:
+        end_cur = _cascade_team_times(db, team, target_date)
+        team_cursor[team.id] = end_cur
+        team_jobs = [
+            j for j in db.query(Job)
+            .filter(Job.assigned_team_id == team.id, Job.scheduled_date == target_date)
+            .order_by(Job.start_minute.asc().nullslast())
+            .all()
+        ]
+        team_last_zone[team.id] = team_jobs[-1].zone if team_jobs else team.home_zone
+
+    unassigned_jobs = [
+        j for j in db.query(Job).filter(Job.scheduled_date == target_date).all()
+        if j.status == "unassigned" or j.assigned_team_id is None
+    ]
+    unassigned_jobs.sort(
+        key=lambda j: (
+            -PRIORITY_RANK.get(j.priority, 1),
+            0 if j.required_equipment else 1,
+            0 if j.required_vehicle_type != "any" else 1,
+            -j.required_workers,
+        )
+    )
+
+    for job in unassigned_jobs:
+        best_team: Team | None = None
+        best_score = float("inf")
+        best_start = WORK_START
+
+        for team in teams:
+            ok, _ = can_team_do_job(team, job)
+            if not ok:
+                continue
+
+            last_zone = team_last_zone.get(team.id, team.home_zone)
+            has_existing = team_cursor[team.id] > WORK_START + (team.delay_minutes or 0)
+            if not has_existing and (job.zone or "").lower() == (last_zone or "").lower():
+                travel = 0
+            else:
+                travel = travel_minutes(last_zone, job.zone)
+            cand_start = max(team_cursor[team.id] + travel, WORK_START + (team.delay_minutes or 0))
+            if job.window_start is not None:
+                cand_start = max(cand_start, job.window_start)
+            cand_end = cand_start + job.duration_minutes
+
+            overtime_penalty = max(0, cand_end - EFFECTIVE_WORK_END) * 10
+            window_penalty = max(0, cand_end - job.window_end) * 15 if job.window_end is not None else 0
+            zone_penalty = 0 if job.zone == last_zone or job.zone == team.home_zone else 45
+            score = cand_end + overtime_penalty + window_penalty + zone_penalty
+
+            if score < best_score:
+                best_score = score
+                best_team = team
+                best_start = cand_start
+
+        if best_team is not None:
+            job.assigned_team_id = best_team.id
+            job.start_minute = best_start
+            job.status = "delayed" if (best_team.delay_minutes or 0) > 0 else "scheduled"
+            team_cursor[best_team.id] = best_start + job.duration_minutes
+            team_last_zone[best_team.id] = job.zone
+            moved.append(f"Assigned {job.client_name} to {best_team.name} at {fmt_time(best_start)}")
+        else:
+            job.status = "unassigned"
+            job.start_minute = None
+            still_unassigned.append(job.client_name)
+
+    db.flush()
+    for team in teams:
+        _cascade_team_times(db, team, target_date, optimize_route=True)
+
+    summary = "; ".join(moved) if moved else "All jobs already balanced."
+    if still_unassigned:
+        summary += f" Could not place: {', '.join(still_unassigned)}."
+
+    db.add(EventLog(event_type="rebalance", description=f"{reason}: {summary}", details=snap))
+    db.commit()
+
+    return {
+        "moved": moved,
+        "unassigned": still_unassigned,
+        "summary": summary,
+        "warnings": get_warnings(db, target_date),
+    }
+
+
+def handle_sick_call(db: Session, worker_id: int, target_date: str) -> dict:
+    """Mark a worker sick, pull in a floater if needed, and rebalance affected jobs."""
+    snap = capture_snapshot(db)
+    worker = db.query(Worker).filter(Worker.id == worker_id).first()
+    if not worker:
+        raise ValueError("Worker not found")
+
+    worker.status = "sick"
+    actions = [f"Marked {worker.name} as sick."]
+    affected_team = worker.team
+
+    if affected_team:
+        needs_driver = not has_driver(affected_team)
+        floaters = (
+            db.query(Worker)
+            .filter(Worker.team_id.is_(None), Worker.status == "active")
+            .all()
+        )
+        chosen_floater: Worker | None = None
+        if floaters:
+            if needs_driver:
+                chosen_floater = next((f for f in floaters if f.can_drive), None)
+            if not chosen_floater:
+                chosen_floater = floaters[0]
+
+        if chosen_floater:
+            chosen_floater.team_id = affected_team.id
+            actions.append(f"Assigned backup floater {chosen_floater.name} to {affected_team.name}.")
+
+    db.flush()
+    rebal = rebalance_schedule(db, target_date, reason=f"Sick call ({worker.name})", snap=snap)
+    actions.extend(rebal["moved"])
+
+    return {
+        "actions": actions,
+        "summary": " ".join(actions),
+        "warnings": rebal["warnings"],
+    }
+
+
+def handle_team_delay(db: Session, team_id: int, delay_minutes: int, target_date: str) -> dict:
+    """Apply a delay to a team, cascade times, and offload overtime jobs if another team has capacity."""
+    snap = capture_snapshot(db)
+    team = db.query(Team).filter(Team.id == team_id).first()
+    if not team:
+        raise ValueError("Team not found")
+
+    team.delay_minutes = max(0, delay_minutes)
+    _cascade_team_times(db, team, target_date)
+    actions = [f"Set {team.name} delay to {team.delay_minutes} min."]
+
+    team_jobs = (
+        db.query(Job)
+        .filter(
+            Job.assigned_team_id == team.id,
+            Job.scheduled_date == target_date,
+            Job.status != "completed",
+        )
+        .order_by(Job.start_minute.asc())
+        .all()
+    )
+    overflow_jobs = [
+        j for j in team_jobs
+        if j.start_minute is not None and (j.start_minute + j.duration_minutes) > EFFECTIVE_WORK_END
+    ]
+
+    if overflow_jobs:
+        for oj in overflow_jobs:
+            oj.assigned_team_id = None
+            oj.status = "unassigned"
+            oj.start_minute = None
+            actions.append(f"{oj.client_name} pushed past 4:00 PM (no room for breaks before 5:00 PM) — checking other teams.")
+        db.flush()
+        rebal = rebalance_schedule(db, target_date, reason=f"Delay overflow ({team.name} +{delay_minutes}m)", snap=snap)
+        actions.extend(rebal["moved"])
+    else:
+        db.add(EventLog(event_type="delay", description=" ".join(actions), details=snap))
+        db.commit()
+
+    return {
+        "actions": actions,
+        "summary": " ".join(actions),
+        "warnings": get_warnings(db, target_date),
+    }
+
+
+def handle_vehicle_issue(db: Session, vehicle_id: int, target_date: str, status: str = "maintenance") -> dict:
+    """Mark a vehicle unavailable, swap in a spare if possible, and rebalance incompatible jobs."""
+    snap = capture_snapshot(db)
+    vehicle = db.query(Vehicle).filter(Vehicle.id == vehicle_id).first()
+    if not vehicle:
+        raise ValueError("Vehicle not found")
+
+    vehicle.status = status
+    actions = [f"Marked {vehicle.name} as {status}."]
+
+    affected_team = vehicle.team
+    if affected_team and status != "available":
+        all_vehicles = db.query(Vehicle).filter(Vehicle.status == "available").all()
+        spare_vehicles = [v for v in all_vehicles if v.team is None]
+        spare = next((v for v in spare_vehicles if v.vehicle_type == vehicle.vehicle_type), None)
+        if not spare and spare_vehicles:
+            spare = spare_vehicles[0]
+
+        if spare:
+            affected_team.vehicle_id = spare.id
+            actions.append(f"Swapped {affected_team.name} onto spare vehicle: {spare.name}.")
+        else:
+            affected_team.vehicle_id = None
+            actions.append(f"No spare vehicle available for {affected_team.name}.")
+
+    db.flush()
+    rebal = rebalance_schedule(db, target_date, reason=f"Vehicle update ({vehicle.name} -> {status})", snap=snap)
+    actions.extend(rebal["moved"])
+
+    return {
+        "actions": actions,
+        "summary": " ".join(actions),
+        "warnings": rebal["warnings"],
+    }
+
+
+def handle_rain_out(db: Session, from_date: str, to_date: str | None = None) -> dict:
+    """Move all non-completed jobs from from_date to to_date (default: next day) and rebalance."""
+    snap = capture_snapshot(db)
+    if not to_date:
+        to_date = (date.fromisoformat(from_date) + timedelta(days=1)).isoformat()
+
+    jobs = (
+        db.query(Job)
+        .filter(Job.scheduled_date == from_date, Job.status != "completed")
+        .all()
+    )
+    if not jobs:
+        return {"ok": False, "summary": f"No remaining jobs on {from_date} to move.", "to_date": to_date}
+
+    for j in jobs:
+        j.scheduled_date = to_date
+        j.start_minute = None
+        if j.status == "delayed":
+            j.status = "scheduled"
+
+    for t in db.query(Team).all():
+        t.delay_minutes = 0
+
+    db.flush()
+    rebal = rebalance_schedule(db, to_date, reason=f"Rain-out ({from_date} -> {to_date})", snap=snap)
+    return {
+        "ok": True,
+        "moved_count": len(jobs),
+        "to_date": to_date,
+        "summary": f"Moved {len(jobs)} remaining job(s) from {from_date} to {to_date}. {rebal['summary']}",
+        "warnings": rebal["warnings"],
+    }
