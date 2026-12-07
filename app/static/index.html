@@ -551,7 +551,7 @@
       </div>
 
       <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
-        <button class="danger" onclick="clearAndSetup()">🧹 Clear All &amp; Run Setup Wizard</button>
+        <button class="danger" onclick="openResetModal()">Reset All</button>
         <button onclick="resetDemo()">↺ Load Sample Demo Data</button>
       </div>
     </div>
@@ -653,6 +653,20 @@
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
         <button onclick="window.print()">🖨️ Print</button>
         <button class="primary" onclick="document.getElementById('routes-modal').style.display='none'">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Reset All Warning Modal -->
+  <div id="reset-modal" class="modal-backdrop">
+    <div class="modal" style="border:2px solid #fecaca;">
+      <h3 style="color:var(--red);">⚠️ Reset All Data?</h3>
+      <p style="font-size:0.9rem;color:var(--text);margin:0 0 14px;">
+        This will <strong>permanently delete</strong> all teams, workers, vehicles, and scheduled jobs, and return you to the First-Time Setup Wizard. This cannot be undone.
+      </p>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button onclick="document.getElementById('reset-modal').style.display='none'">Cancel</button>
+        <button class="danger" onclick="confirmResetAll()">Yes, Reset Everything</button>
       </div>
     </div>
   </div>
@@ -835,8 +849,12 @@
       await loadBoard();
     }
 
-    async function clearAndSetup() {
-      if (!confirm("Clear all current teams, workers, vehicles, and jobs to start fresh setup?")) return;
+    function openResetModal() {
+      document.getElementById("reset-modal").style.display = "flex";
+    }
+
+    async function confirmResetAll() {
+      document.getElementById("reset-modal").style.display = "none";
       await api("/api/company/clear", { method: "POST" });
       setupInitialized = false;
       document.getElementById("setup-vehicles").innerHTML = "";
