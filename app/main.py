@@ -126,6 +126,7 @@ class RainOutIn(BaseModel):
 
 
 class AuthCheckIn(BaseModel):
+    email: Optional[str] = ""
     password: Optional[str] = ""
     license_key: Optional[str] = ""
 
@@ -187,6 +188,7 @@ def auth_config(gf_session: Optional[str] = Cookie(default=None)):
     if _auth_enabled():
         authenticated = bool(gf_session and hmac.compare_digest(gf_session, _make_session_token()))
     return {
+        "email_required": _auth_enabled(),
         "password_required": bool(os.getenv("APP_PASSWORD", "").strip()),
         "gumroad_required": bool(os.getenv("GUMROAD_PRODUCT_ID", "").strip()),
         "authenticated": authenticated,
@@ -195,6 +197,14 @@ def auth_config(gf_session: Optional[str] = Cookie(default=None)):
 
 @app.post("/api/auth/verify")
 async def auth_verify(body: AuthCheckIn, response: Response):
+    email = (body.email or "").strip().lower()
+    if _auth_enabled():
+        if "@" not in email or "." not in email.split("@")[-1]:
+            raise HTTPException(status_code=400, detail="Please enter a valid email address")
+        expected_email = os.getenv("APP_EMAIL", "").strip().lower()
+        if expected_email and email != expected_email:
+            raise HTTPException(status_code=401, detail="Invalid email address")
+
     expected_pw = os.getenv("APP_PASSWORD", "").strip()
     if expected_pw and (body.password or "").strip() != expected_pw:
         raise HTTPException(status_code=401, detail="Invalid password")
@@ -209,7 +219,7 @@ async def auth_verify(body: AuthCheckIn, response: Response):
         samesite="lax",
         max_age=60 * 60 * 24 * 7,
     )
-    return {"authenticated": True, "mode": gum["mode"]}
+    return {"authenticated": True, "email": email, "mode": gum["mode"]}
 
 
 @app.post("/api/auth/logout")

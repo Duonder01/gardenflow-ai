@@ -662,6 +662,7 @@
     <div class="modal">
       <h3>🔒 GardenFlow Access</h3>
       <div class="form-grid">
+        <label id="email-wrap" class="full" style="display:none;">Email <input id="auth-email" type="email" placeholder="you@company.com" /></label>
         <label id="pw-wrap" class="full" style="display:none;">Company Password <input id="auth-pw" type="password" /></label>
         <label id="gum-wrap" class="full" style="display:none;">Gumroad License Key <input id="auth-gum" placeholder="XXXXXXXX-XXXXXXXX-..." /></label>
       </div>
@@ -1198,6 +1199,7 @@
         document.getElementById("logout-btn").style.display = "inline-block";
       }
       if (!cfg.authenticated) {
+        document.getElementById("email-wrap").style.display = cfg.email_required ? "flex" : "none";
         document.getElementById("pw-wrap").style.display = cfg.password_required ? "flex" : "none";
         document.getElementById("gum-wrap").style.display = cfg.gumroad_required ? "flex" : "none";
         document.getElementById("auth-modal").style.display = "flex";
@@ -1207,12 +1209,13 @@
     }
 
     async function verifyAuth() {
+      const email = document.getElementById("auth-email").value;
       const password = document.getElementById("auth-pw").value;
       const license_key = document.getElementById("auth-gum").value;
       try {
         await api("/api/auth/verify", {
           method: "POST",
-          body: JSON.stringify({ password, license_key }),
+          body: JSON.stringify({ email, password, license_key }),
         });
         document.getElementById("auth-modal").style.display = "none";
         await loadBoard();

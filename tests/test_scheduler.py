@@ -109,16 +109,23 @@ def test_ai_fallback_parser_handles_sick_and_delay(db):
 
 def test_server_side_auth_enforced_when_password_set(monkeypatch):
     monkeypatch.setenv("APP_PASSWORD", "dad123")
+    monkeypatch.setenv("APP_EMAIL", "dad@gardenflow.com")
     from app.main import app
 
     client = TestClient(app)
     r = client.get("/api/board")
     assert r.status_code == 401
 
-    r_bad = client.post("/api/auth/verify", json={"password": "wrong"})
+    r_no_email = client.post("/api/auth/verify", json={"email": "", "password": "dad123"})
+    assert r_no_email.status_code == 400
+
+    r_bad_email = client.post("/api/auth/verify", json={"email": "stranger@test.com", "password": "dad123"})
+    assert r_bad_email.status_code == 401
+
+    r_bad = client.post("/api/auth/verify", json={"email": "dad@gardenflow.com", "password": "wrong"})
     assert r_bad.status_code == 401
 
-    r_ok = client.post("/api/auth/verify", json={"password": "dad123"})
+    r_ok = client.post("/api/auth/verify", json={"email": "dad@gardenflow.com", "password": "dad123"})
     assert r_ok.status_code == 200
     assert client.get("/api/board").status_code == 200
 
