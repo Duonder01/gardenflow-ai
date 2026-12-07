@@ -441,6 +441,7 @@
       <button class="secondary-light" onclick="openRoutesModal()">📋 Routes &amp; Pack</button>
       <button class="secondary-light" onclick="rainOutDay()">🌧️ Rain-Out</button>
       <button class="primary" onclick="openAddJob()">+ New Job</button>
+      <button id="logout-btn" class="secondary-light" style="display:none;" onclick="logout()">🔒 Log Out</button>
     </div>
   </header>
 
@@ -549,8 +550,9 @@
         </div>
       </div>
 
-      <div style="text-align:right;">
-        <button class="danger" onclick="resetDemo()">↺ Load Sample Demo Data</button>
+      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+        <button class="danger" onclick="clearAndSetup()">🧹 Clear All &amp; Run Setup Wizard</button>
+        <button onclick="resetDemo()">↺ Load Sample Demo Data</button>
       </div>
     </div>
 
@@ -830,6 +832,21 @@
       await api(`/api/demo/reset?target_date=${currentDate()}`, { method: "POST" });
       showAIResponse("↺ Demo schedule reset.");
       await loadBoard();
+    }
+
+    async function clearAndSetup() {
+      if (!confirm("Clear all current teams, workers, vehicles, and jobs to start fresh setup?")) return;
+      await api("/api/company/clear", { method: "POST" });
+      setupInitialized = false;
+      document.getElementById("setup-vehicles").innerHTML = "";
+      document.getElementById("setup-teams").innerHTML = "";
+      document.getElementById("setup-workers").innerHTML = "";
+      await loadBoard();
+    }
+
+    async function logout() {
+      await api("/api/auth/logout", { method: "POST" });
+      location.reload();
     }
 
     function openAddJob() { document.getElementById("job-modal").style.display = "flex"; }
@@ -1177,6 +1194,9 @@
     async function checkAuthAndInit() {
       currentDate();
       const cfg = await api("/api/auth/config");
+      if (cfg.password_required || cfg.gumroad_required) {
+        document.getElementById("logout-btn").style.display = "inline-block";
+      }
       if (!cfg.authenticated) {
         document.getElementById("pw-wrap").style.display = cfg.password_required ? "flex" : "none";
         document.getElementById("gum-wrap").style.display = cfg.gumroad_required ? "flex" : "none";

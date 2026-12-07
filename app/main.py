@@ -212,6 +212,12 @@ async def auth_verify(body: AuthCheckIn, response: Response):
     return {"authenticated": True, "mode": gum["mode"]}
 
 
+@app.post("/api/auth/logout")
+def auth_logout(response: Response):
+    response.delete_cookie("gf_session")
+    return {"ok": True}
+
+
 # --- Protected Dispatch Routes ---
 
 @app.get("/api/board", dependencies=[Depends(require_auth)])
@@ -602,6 +608,18 @@ def add_worker(body: CreateWorkerIn, db: Session = Depends(get_db)):
     db.add(EventLog(event_type="worker", description=f"Added worker: {worker.name}"))
     db.commit()
     return {"ok": True, "id": worker.id}
+
+
+@app.post("/api/company/clear", dependencies=[Depends(require_auth)])
+def clear_company_data(db: Session = Depends(get_db)):
+    """Wipe all teams, workers, vehicles, and jobs so the First-Time Setup Wizard opens."""
+    db.query(Job).delete()
+    db.query(Worker).delete()
+    db.query(Team).delete()
+    db.query(Vehicle).delete()
+    db.query(EventLog).delete()
+    db.commit()
+    return {"ok": True, "message": "Cleared all data for fresh setup."}
 
 
 @app.post("/api/demo/reset", dependencies=[Depends(require_auth)])
