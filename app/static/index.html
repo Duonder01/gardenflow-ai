@@ -451,6 +451,36 @@
   </nav>
 
   <div class="container">
+    <!-- FIRST-TIME SETUP WIZARD (shown only when DB has no teams yet) -->
+    <div id="setup-screen" style="display:none; max-width:860px; margin:0 auto;">
+      <div class="panel" style="border-color:#c5e3ce;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+          <div>
+            <h2 style="margin:0;color:var(--green-dark);">🌿 Welcome! Let's set up your company</h2>
+            <div style="font-size:0.86rem;color:var(--muted);">Add your trucks/vans, teams, and crew members below. You can always change or add more later.</div>
+          </div>
+          <button onclick="resetDemo()">✨ Load Sample Demo Instead</button>
+        </div>
+
+        <h3 style="margin-top:16px;">1. Trucks &amp; Vans</h3>
+        <div id="setup-vehicles" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;"></div>
+        <button class="small" onclick="addSetupVehicle()">+ Add Vehicle</button>
+
+        <h3 style="margin-top:18px;">2. Teams</h3>
+        <div id="setup-teams" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;"></div>
+        <button class="small" onclick="addSetupTeam()">+ Add Team</button>
+
+        <h3 style="margin-top:18px;">3. Workers</h3>
+        <div id="setup-workers" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;"></div>
+        <button class="small" onclick="addSetupWorker()">+ Add Worker</button>
+
+        <div style="margin-top:22px;display:flex;justify-content:flex-end;">
+          <button class="primary" style="padding:10px 20px;font-size:0.95rem;" onclick="submitCompanySetup()">🚀 Save &amp; Open Dispatch Board</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="main-app">
     <!-- Dismissible First-Time Tip -->
     <div id="welcome-tip" class="welcome-tip">
       <div>
@@ -491,19 +521,36 @@
       <div class="panel">
         <h3>👥 Crew Roster (Click any worker to toggle Active / Sick)</h3>
         <div id="crews-manage-grid" class="teams-grid"></div>
-        <div style="margin-top:14px;">
+        <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
           <strong style="font-size:0.86rem;">Backup Floaters (Unassigned Workers):</strong>
-          <div id="floaters-list" class="crew-list" style="margin-top:8px;"></div>
+          <div id="floaters-list" class="crew-list"></div>
+        </div>
+        <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <input id="new-worker-name" placeholder="New worker name..." style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
+          <select id="new-worker-team" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;"></select>
+          <label style="font-size:0.82rem;display:flex;align-items:center;gap:4px;"><input id="new-worker-driver" type="checkbox" /> Can Drive</label>
+          <input id="new-worker-skills" placeholder="Skills (e.g. mowing,hedging)" value="mowing,hedging" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
+          <button class="primary small" onclick="quickAddWorker()">+ Add Worker</button>
         </div>
       </div>
 
       <div class="panel">
         <h3>🚚 Trucks & Van Fleet</h3>
         <div id="fleet-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+        <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <input id="new-veh-name" placeholder="Vehicle name (e.g. Truck 4)" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
+          <select id="new-veh-type" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;">
+            <option value="truck">Truck</option>
+            <option value="van">Van</option>
+          </select>
+          <input id="new-veh-cap" type="number" value="5" min="1" max="10" style="width:70px;padding:6px 10px;border:1px solid var(--border);border-radius:7px;" title="Seat capacity" />
+          <input id="new-veh-equip" placeholder="Equipment (e.g. mower_trailer)" value="mower_trailer" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
+          <button class="primary small" onclick="quickAddVehicle()">+ Add Vehicle</button>
+        </div>
       </div>
 
       <div style="text-align:right;">
-        <button class="danger" onclick="resetDemo()">↺ Reset Demo Schedule</button>
+        <button class="danger" onclick="resetDemo()">↺ Load Sample Demo Data</button>
       </div>
     </div>
 
@@ -514,6 +561,7 @@
         <div id="logs-list"></div>
       </div>
     </div>
+    </div><!-- end #main-app -->
   </div>
 
   <!-- Add Job Modal -->
@@ -870,6 +918,18 @@
       boardData = await api(`/api/board?target_date=${currentDate()}`);
       document.getElementById("undo-btn").disabled = !boardData.can_undo;
 
+      if (boardData.needs_setup) {
+        document.getElementById("main-app").style.display = "none";
+        document.querySelector(".tabs-bar").style.display = "none";
+        document.getElementById("setup-screen").style.display = "block";
+        initSetupWizard();
+        return;
+      }
+
+      document.getElementById("setup-screen").style.display = "none";
+      document.querySelector(".tabs-bar").style.display = "flex";
+      document.getElementById("main-app").style.display = "block";
+
       // Warnings (only show if there's an actual issue, otherwise keep clean!)
       const wBox = document.getElementById("warnings-box");
       if (boardData.warnings.length === 0) {
@@ -965,6 +1025,153 @@
       document.getElementById("logs-list").innerHTML = boardData.logs.map(l => `
         <div class="log-item"><strong>[${l.event_type}]</strong> ${l.description}</div>
       `).join("");
+
+      // Populate team dropdown for + Add Worker
+      const nwTeam = document.getElementById("new-worker-team");
+      if (nwTeam) {
+        nwTeam.innerHTML = `<option value="0">Floater (No fixed team)</option>` +
+          boardData.teams.map(t => `<option value="${t.id}">${t.name}</option>`).join("");
+      }
+    }
+
+    // --- Setup Wizard & Quick Add Helpers ---
+    let setupInitialized = false;
+    function initSetupWizard() {
+      if (setupInitialized) return;
+      setupInitialized = true;
+      addSetupVehicle("Truck 1", "truck", 5, "mower_trailer");
+      addSetupVehicle("Van 1", "van", 5, "hand_tools");
+      addSetupTeam("Team 1", "Central", 0);
+      addSetupTeam("Team 2", "Central", 1);
+      addSetupWorker("", "mowing,hedging", true, 0);
+      addSetupWorker("", "mowing,hedging", false, 0);
+      addSetupWorker("", "planting,pruning", true, 1);
+    }
+
+    function addSetupVehicle(name = "", type = "truck", cap = 5, equip = "mower_trailer") {
+      const wrap = document.getElementById("setup-vehicles");
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center;";
+      row.innerHTML = `
+        <input class="sv-name" placeholder="Vehicle name (e.g. Truck 1)" value="${name}" style="flex:1;min-width:150px;padding:7px;border:1px solid var(--border);border-radius:7px;" />
+        <select class="sv-type" style="padding:7px;border:1px solid var(--border);border-radius:7px;">
+          <option value="truck" ${type === "truck" ? "selected" : ""}>Truck</option>
+          <option value="van" ${type === "van" ? "selected" : ""}>Van</option>
+        </select>
+        <input class="sv-cap" type="number" value="${cap}" min="1" max="10" style="width:70px;padding:7px;border:1px solid var(--border);border-radius:7px;" title="Seats" />
+        <input class="sv-equip" placeholder="Equipment (e.g. mower_trailer,chipper)" value="${equip}" style="flex:1;min-width:150px;padding:7px;border:1px solid var(--border);border-radius:7px;" />
+        <button class="small danger" onclick="this.parentElement.remove(); refreshSetupTeamDropdowns();">✕</button>
+      `;
+      wrap.appendChild(row);
+      refreshSetupTeamDropdowns();
+    }
+
+    function addSetupTeam(name = "", zone = "Central", vehIdx = 0) {
+      const wrap = document.getElementById("setup-teams");
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center;";
+      row.innerHTML = `
+        <input class="st-name" placeholder="Team name (e.g. Team 1)" value="${name}" style="flex:1;min-width:150px;padding:7px;border:1px solid var(--border);border-radius:7px;" oninput="refreshSetupWorkerDropdowns()" />
+        <select class="st-zone" style="padding:7px;border:1px solid var(--border);border-radius:7px;">
+          ${["Central", "Oakwood", "Riverside", "Maple Grove", "Downtown"].map(z => `<option value="${z}" ${zone === z ? "selected" : ""}>Start: ${z}</option>`).join("")}
+        </select>
+        <select class="st-veh" data-init="${vehIdx}" style="padding:7px;border:1px solid var(--border);border-radius:7px;"></select>
+        <button class="small danger" onclick="this.parentElement.remove(); refreshSetupWorkerDropdowns();">✕</button>
+      `;
+      wrap.appendChild(row);
+      refreshSetupTeamDropdowns();
+      refreshSetupWorkerDropdowns();
+    }
+
+    function addSetupWorker(name = "", skills = "mowing,hedging", canDrive = false, teamIdx = 0) {
+      const wrap = document.getElementById("setup-workers");
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center;";
+      row.innerHTML = `
+        <input class="sw-name" placeholder="Worker full name" value="${name}" style="flex:1;min-width:150px;padding:7px;border:1px solid var(--border);border-radius:7px;" />
+        <select class="sw-team" data-init="${teamIdx}" style="padding:7px;border:1px solid var(--border);border-radius:7px;"></select>
+        <label style="font-size:0.82rem;display:flex;align-items:center;gap:4px;"><input class="sw-drive" type="checkbox" ${canDrive ? "checked" : ""} /> Driver</label>
+        <input class="sw-skills" placeholder="Skills (mowing,hedging)" value="${skills}" style="flex:1;min-width:140px;padding:7px;border:1px solid var(--border);border-radius:7px;" />
+        <button class="small danger" onclick="this.parentElement.remove()">✕</button>
+      `;
+      wrap.appendChild(row);
+      refreshSetupWorkerDropdowns();
+    }
+
+    function refreshSetupTeamDropdowns() {
+      const vNames = [...document.querySelectorAll("#setup-vehicles .sv-name")].map((el, i) => el.value || `Vehicle ${i + 1}`);
+      document.querySelectorAll("#setup-teams .st-veh").forEach(sel => {
+        const cur = sel.value !== "" ? sel.value : sel.dataset.init;
+        sel.innerHTML = `<option value="">No Vehicle</option>` + vNames.map((n, i) => `<option value="${i}" ${String(i) === String(cur) ? "selected" : ""}>${n}</option>`).join("");
+      });
+    }
+
+    function refreshSetupWorkerDropdowns() {
+      const tNames = [...document.querySelectorAll("#setup-teams .st-name")].map((el, i) => el.value || `Team ${i + 1}`);
+      document.querySelectorAll("#setup-workers .sw-team").forEach(sel => {
+        const cur = sel.value !== "" ? sel.value : sel.dataset.init;
+        sel.innerHTML = `<option value="">Floater</option>` + tNames.map((n, i) => `<option value="${i}" ${String(i) === String(cur) ? "selected" : ""}>${n}</option>`).join("");
+      });
+    }
+
+    async function submitCompanySetup() {
+      const vehicles = [...document.querySelectorAll("#setup-vehicles > div")].map(r => ({
+        name: r.querySelector(".sv-name").value.trim() || "Vehicle",
+        vehicle_type: r.querySelector(".sv-type").value,
+        capacity: parseInt(r.querySelector(".sv-cap").value, 10) || 5,
+        equipment: r.querySelector(".sv-equip").value.trim() || "standard",
+      }));
+      const teams = [...document.querySelectorAll("#setup-teams > div")].map(r => ({
+        name: r.querySelector(".st-name").value.trim() || "Team",
+        home_zone: r.querySelector(".st-zone").value,
+        vehicle_index: r.querySelector(".st-veh").value !== "" ? parseInt(r.querySelector(".st-veh").value, 10) : null,
+      }));
+      const workers = [...document.querySelectorAll("#setup-workers > div")]
+        .filter(r => r.querySelector(".sw-name").value.trim() !== "")
+        .map(r => ({
+          name: r.querySelector(".sw-name").value.trim(),
+          team_index: r.querySelector(".sw-team").value !== "" ? parseInt(r.querySelector(".sw-team").value, 10) : null,
+          can_drive: r.querySelector(".sw-drive").checked,
+          skills: r.querySelector(".sw-skills").value.trim() || "mowing",
+        }));
+
+      await api("/api/setup", {
+        method: "POST",
+        body: JSON.stringify({ vehicles, teams, workers }),
+      });
+      await loadBoard();
+    }
+
+    async function quickAddWorker() {
+      const name = document.getElementById("new-worker-name").value.trim();
+      if (!name) return;
+      await api("/api/workers", {
+        method: "POST",
+        body: JSON.stringify({
+          name,
+          team_id: parseInt(document.getElementById("new-worker-team").value, 10) || null,
+          can_drive: document.getElementById("new-worker-driver").checked,
+          skills: document.getElementById("new-worker-skills").value.trim() || "mowing",
+        }),
+      });
+      document.getElementById("new-worker-name").value = "";
+      await loadBoard();
+    }
+
+    async function quickAddVehicle() {
+      const name = document.getElementById("new-veh-name").value.trim();
+      if (!name) return;
+      await api("/api/vehicles", {
+        method: "POST",
+        body: JSON.stringify({
+          name,
+          vehicle_type: document.getElementById("new-veh-type").value,
+          capacity: parseInt(document.getElementById("new-veh-cap").value, 10) || 5,
+          equipment: document.getElementById("new-veh-equip").value.trim() || "standard",
+        }),
+      });
+      document.getElementById("new-veh-name").value = "";
+      await loadBoard();
     }
 
     async function checkAuthAndInit() {

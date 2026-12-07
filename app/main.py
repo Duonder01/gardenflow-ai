@@ -65,11 +65,8 @@ def require_auth(gf_session: Optional[str] = Cookie(default=None)):
 
 @app.on_event("startup")
 def on_startup():
-    db = SessionLocal()
-    try:
-        seed_demo_data(db)
-    finally:
-        db.close()
+    # Tables are created on import; leave DB empty on first run so the Setup Wizard launches.
+    pass
 
 
 # --- Pydantic Schemas ---
@@ -131,6 +128,45 @@ class RainOutIn(BaseModel):
 class AuthCheckIn(BaseModel):
     password: Optional[str] = ""
     license_key: Optional[str] = ""
+
+
+class SetupVehicleIn(BaseModel):
+    name: str
+    vehicle_type: str = "truck"
+    capacity: int = 5
+    equipment: str = "standard"
+
+
+class SetupTeamIn(BaseModel):
+    name: str
+    home_zone: str = "Central"
+    vehicle_index: Optional[int] = None
+
+
+class SetupWorkerIn(BaseModel):
+    name: str
+    skills: str = "mowing,hedging"
+    can_drive: bool = False
+    team_index: Optional[int] = None
+
+
+class CompanySetupIn(BaseModel):
+    vehicles: list[SetupVehicleIn]
+    teams: list[SetupTeamIn]
+    workers: list[SetupWorkerIn]
+
+
+class CreateTeamIn(BaseModel):
+    name: str
+    home_zone: str = "Central"
+    vehicle_id: Optional[int] = None
+
+
+class CreateWorkerIn(BaseModel):
+    name: str
+    skills: str = "mowing,hedging"
+    can_drive: bool = False
+    team_id: Optional[int] = None
 
 
 # --- Public Routes ---
@@ -195,6 +231,7 @@ def get_board(target_date: Optional[str] = None, db: Session = Depends(get_db)):
 
     return {
         "date": d,
+        "needs_setup": len(teams) == 0,
         "can_undo": can_undo,
         "warnings": get_warnings(db, d),
         "teams": [
@@ -461,6 +498,110 @@ def update_job(job_id: int, body: JobReassignIn, db: Session = Depends(get_db)):
     db.add(EventLog(event_type="job", description=f"Updated job {job.client_name} (status={job.status}, team_id={job.assigned_team_id}).", details=snap))
     db.commit()
     return {"ok": True, "warnings": get_warnings(db, d)}
+
+
+@app.post("/api/setup", dependencies=[Depends(require_auth)])
+def company_setup(body: CompanySetupIn, db: Session = Depends(get_db)):
+    """First-time company setup: creates initial vehicles, teams, and workers."""
+    if not body.teams:
+        raise HTTPException(status_code=400, detail="Please add at least one team.")
+
+    created_vehicles: list[Vehicle] = []
+    for v in body.vehicles:
+        veh = Vehicle(
+            name=v.name.strip(),
+            vehicle_type=v.vehicle_type,
+            capacity=v.capacity,
+            equipment=v.equipment,
+            status="available",
+        )
+        db.add(veh)
+        created_vehicles.append(veh)
+    db.flush()
+
+    created_teams: list[Team] = []
+    for t in body.teams:
+        vid = None
+        if t.vehicle_index is not None and 0 <= t.vehicle_index < len(created_vehicles):
+            vid = created_vehicles[t.vehicle_index].id
+        team = Team(
+            name=t.name.strip(),
+            home_zone=t.home_zone.strip() or "Central",
+            vehicle_id=vid,
+            delay_minutes=0,
+            active=True,
+        )
+        db.add(team)
+        created_teams.append(team)
+    db.flush()
+
+    for w in body.workers:
+        tid = None
+        if w.team_index is not None and 0 <= w.team_index < len(created_teams):
+            tid = created_teams[w.team_index].id
+        db.add(
+            Worker(
+                name=w.name.strip(),
+                skills=w.skills.strip() or "mowing",
+                can_drive=w.can_drive,
+                status="active",
+                team_id=tid,
+            )
+        )
+
+    db.add(
+        EventLog(
+            event_type="setup",
+            description=f"Completed initial setup: {len(created_vehicles)} vehicle(s), {len(created_teams)} team(s), {len(body.workers)} worker(s).",
+        )
+    )
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/vehicles", dependencies=[Depends(require_auth)])
+def add_vehicle(body: SetupVehicleIn, db: Session = Depends(get_db)):
+    veh = Vehicle(
+        name=body.name.strip(),
+        vehicle_type=body.vehicle_type,
+        capacity=body.capacity,
+        equipment=body.equipment,
+        status="available",
+    )
+    db.add(veh)
+    db.add(EventLog(event_type="fleet", description=f"Added vehicle: {veh.name}"))
+    db.commit()
+    return {"ok": True, "id": veh.id}
+
+
+@app.post("/api/teams", dependencies=[Depends(require_auth)])
+def add_team(body: CreateTeamIn, db: Session = Depends(get_db)):
+    team = Team(
+        name=body.name.strip(),
+        home_zone=body.home_zone.strip() or "Central",
+        vehicle_id=body.vehicle_id,
+        delay_minutes=0,
+        active=True,
+    )
+    db.add(team)
+    db.add(EventLog(event_type="team", description=f"Added team: {team.name}"))
+    db.commit()
+    return {"ok": True, "id": team.id}
+
+
+@app.post("/api/workers", dependencies=[Depends(require_auth)])
+def add_worker(body: CreateWorkerIn, db: Session = Depends(get_db)):
+    worker = Worker(
+        name=body.name.strip(),
+        skills=body.skills.strip() or "mowing",
+        can_drive=body.can_drive,
+        status="active",
+        team_id=body.team_id if body.team_id and body.team_id > 0 else None,
+    )
+    db.add(worker)
+    db.add(EventLog(event_type="worker", description=f"Added worker: {worker.name}"))
+    db.commit()
+    return {"ok": True, "id": worker.id}
 
 
 @app.post("/api/demo/reset", dependencies=[Depends(require_auth)])

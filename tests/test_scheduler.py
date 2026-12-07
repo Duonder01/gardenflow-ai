@@ -203,3 +203,47 @@ def test_daily_break_buffer_reserves_60m_for_lunch_and_breaks(db):
 
     warnings = get_warnings(db, "2026-12-07")
     assert any("30m lunch + two 15m breaks" in w["message"] for w in warnings)
+
+
+def test_first_time_setup_wizard_api(tmp_path, monkeypatch):
+    from app.database import get_db
+    from app.main import app
+
+    db_file = tmp_path / "fresh.db"
+    eng = create_engine(f"sqlite:///{db_file}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=eng)
+    TestSession = sessionmaker(bind=eng)
+
+    def override_get_db():
+        s = TestSession()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        client = TestClient(app)
+        r = client.get("/api/board")
+        assert r.status_code == 200
+        assert r.json()["needs_setup"] is True
+
+        setup_res = client.post(
+            "/api/setup",
+            json={
+                "vehicles": [{"name": "Dad's Truck 1", "vehicle_type": "truck", "capacity": 5, "equipment": "mower_trailer"}],
+                "teams": [{"name": "Crew A", "home_zone": "Central", "vehicle_index": 0}],
+                "workers": [{"name": "John Doe", "skills": "mowing", "can_drive": True, "team_index": 0}],
+            },
+        )
+        assert setup_res.status_code == 200
+
+        r2 = client.get("/api/board")
+        assert r2.status_code == 200
+        data = r2.json()
+        assert data["needs_setup"] is False
+        assert len(data["teams"]) == 1
+        assert data["teams"][0]["name"] == "Crew A"
+        assert data["teams"][0]["workers"][0]["name"] == "John Doe"
+    finally:
+        app.dependency_overrides.clear()
