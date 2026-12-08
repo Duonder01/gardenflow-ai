@@ -254,9 +254,12 @@ def serve_ui():
     return FileResponse(str(STATIC_DIR / "index.html"))
 
 
+_BUILD_ID = os.getenv("RENDER_GIT_COMMIT", "")[:8] or secrets.token_hex(4)
+
+
 @app.get("/api/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "build": _BUILD_ID}
 
 
 @app.get("/api/auth/config")

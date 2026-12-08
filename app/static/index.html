@@ -451,6 +451,10 @@
   <div id="global-loader" style="display:none;height:4px;width:100%;background:#d1fae5;overflow:hidden;">
     <div style="width:35%;height:100%;background:var(--green);animation:gf-indeterminate 1s infinite ease-in-out;"></div>
   </div>
+  <div id="update-banner" style="display:none;background:#1d4ed8;color:#fff;padding:10px 20px;font-size:0.88rem;font-weight:600;justify-content:space-between;align-items:center;gap:12px;">
+    <span>🚀 A new update / fix has been deployed! Please reload the page to get the latest version.</span>
+    <button class="small" style="background:#fff;color:#1d4ed8;border:none;" onclick="location.reload()">🔄 Reload Page</button>
+  </div>
 
   <nav class="tabs-bar">
     <button class="tab-btn active" onclick="switchTab('schedule', this)">📅 Today's Schedule</button>
@@ -2033,7 +2037,24 @@
       }
     }
 
+    let _initialBuild = null;
+    async function checkForAppUpdate() {
+      try {
+        const res = await fetch("/api/health");
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!_initialBuild) {
+          _initialBuild = data.build;
+        } else if (data.build && data.build !== _initialBuild) {
+          document.getElementById("update-banner").style.display = "flex";
+        }
+      } catch (_) {}
+    }
+
     checkAuthAndInit();
+    checkForAppUpdate();
+    setInterval(checkForAppUpdate, 60000);
+    window.addEventListener("focus", checkForAppUpdate);
   </script>
 </body>
 </html>
