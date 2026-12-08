@@ -526,5 +526,11 @@ def test_jobber_csv_import_clients_and_jobs(tmp_path):
         assert dup_data["clients_imported"] == 0
         assert dup_data["jobs_imported"] == 0
         assert dup_data["skipped_duplicates"] == 2
+
+        # Quick Plan Day from saved clients
+        cid = board["clients"][0]["id"]
+        plan_res = client.post("/api/jobs/plan-day", json={"scheduled_date": "2026-12-20", "items": [{"client_id": cid}]})
+        assert plan_res.status_code == 200
+        assert plan_res.json()["created"] == 1
     finally:
         app.dependency_overrides.clear()

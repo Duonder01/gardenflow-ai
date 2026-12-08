@@ -163,6 +163,18 @@ class JobberImportIn(BaseModel):
     jobs_csvs: list[str] = []
 
 
+class PlanDayItem(BaseModel):
+    client_id: int
+    job_type: Optional[str] = None
+    duration_minutes: Optional[int] = None
+    required_vehicle_type: Optional[str] = None
+
+
+class PlanDayIn(BaseModel):
+    scheduled_date: Optional[str] = None
+    items: list[PlanDayItem]
+
+
 class AuthCheckIn(BaseModel):
     email: Optional[str] = ""
     password: Optional[str] = ""
@@ -709,6 +721,54 @@ def create_job(body: JobCreateIn, db: Session = Depends(get_db)):
             "notes": body.notes,
         },
     )
+
+
+@app.post("/api/jobs/plan-day", dependencies=[Depends(require_auth)])
+def plan_day_from_clients(body: PlanDayIn, db: Session = Depends(get_db)):
+    """Schedule multiple saved clients for a day in a single click."""
+    d = body.scheduled_date or date.today().isoformat()
+    if not body.items:
+        raise HTTPException(status_code=400, detail="Select at least one client.")
+
+    snap = capture_snapshot(db, d)
+    client_ids = [it.client_id for it in body.items]
+    clients_map = {c.id: c for c in db.query(Client).filter(Client.id.in_(client_ids)).all()}
+    zones_map = {z.name.lower(): z for z in db.query(Zone).all()}
+
+    created = 0
+    for it in body.items:
+        c = clients_map.get(it.client_id)
+        if not c:
+            continue
+        jtype = (it.job_type or c.default_job_type or "mowing")[:60]
+        dur = max(15, it.duration_minutes or c.default_duration or 60)
+        vtype = (it.required_vehicle_type or c.default_vehicle_type or "any")[:20]
+        zc = zones_map.get((c.zone or "").lower())
+        db.add(
+            Job(
+                client_name=c.name[:120],
+                address=(c.address or "TBD")[:200],
+                zone=(c.zone or "Central")[:80],
+                lat=zc.lat if zc else None,
+                lng=zc.lng if zc else None,
+                job_type=jtype,
+                duration_minutes=dur,
+                required_workers=c.default_workers or 3,
+                required_vehicle_type=vtype,
+                required_skill=jtype if jtype in ("mowing", "hedging", "tree_work", "planting", "pruning", "weeding", "cleanup") else "",
+                scheduled_date=d,
+                status="unassigned",
+                building_type=c.building_type or "",
+                access_code=c.access_code or "",
+                client_present=c.client_present or "",
+                notes=c.notes or "",
+            )
+        )
+        created += 1
+
+    db.commit()
+    res = rebalance_schedule(db, d, reason=f"Planned {created} client job(s)", snap=snap)
+    return {"ok": True, "created": created, "summary": f"Scheduled {created} client(s) for {d}. {res['summary']}", "warnings": res["warnings"]}
 
 
 @app.post("/api/jobs/bulk", dependencies=[Depends(require_auth)])

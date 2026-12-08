@@ -441,7 +441,8 @@
       <button id="undo-btn" class="secondary-light" onclick="undoLast()">↩️ Undo</button>
       <button class="secondary-light" onclick="openRoutesModal()">📋 Routes &amp; Pack</button>
       <button class="secondary-light" onclick="rainOutDay()">🌧️ Rain-Out</button>
-      <button class="secondary-light" onclick="openBulkModal()">📥 Bulk Add / CSV</button>
+      <button class="secondary-light" onclick="openBulkModal()">📥 Bulk / Jobber</button>
+      <button class="secondary-light" onclick="openPlanDayModal()">⚡ Plan Day</button>
       <button class="primary" onclick="openAddJob()">+ New Job</button>
       <button id="logout-btn" class="secondary-light" style="display:none;" onclick="logout()">🔒 Log Out</button>
     </div>
@@ -725,9 +726,29 @@
         </label>
         <label class="full">Extra Notes <input id="j-notes" placeholder="e.g. Dog in backyard, park on side street..." /></label>
       </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-wrap:wrap;">
         <button onclick="closeAddJob()">Cancel</button>
-        <button class="primary" onclick="submitAddJob()">Add & Auto-Schedule</button>
+        <button onclick="submitAddJob(true)">Save &amp; Add Another</button>
+        <button class="primary" onclick="submitAddJob(false)">Add &amp; Auto-Schedule</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quick Plan Day (Checklist of Saved Clients) Modal -->
+  <div id="plan-day-modal" class="modal-backdrop">
+    <div class="modal" style="max-width:640px;">
+      <h3>⚡ Quick Plan Day — Check Clients to Schedule</h3>
+      <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+        <input id="plan-search" placeholder="Search client, address, or area..." style="flex:1;min-width:180px;padding:7px 10px;border:1px solid var(--border);border-radius:7px;" oninput="renderPlanClients()" />
+        <select id="plan-zone-filter" style="padding:7px 10px;border:1px solid var(--border);border-radius:7px;" onchange="renderPlanClients()"></select>
+      </div>
+      <div id="plan-clients-list" style="max-height:340px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px;"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;">
+        <span id="plan-selected-count" style="font-size:0.84rem;color:var(--muted);">0 selected</span>
+        <div style="display:flex;gap:8px;">
+          <button onclick="document.getElementById('plan-day-modal').style.display='none'">Cancel</button>
+          <button id="plan-submit-btn" class="primary" onclick="submitPlanDay()">Schedule Selected</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1077,6 +1098,69 @@
       location.reload();
     }
 
+    function openPlanDayModal() {
+      const zSel = document.getElementById("plan-zone-filter");
+      const zones = (boardData && boardData.zones) ? boardData.zones : [];
+      zSel.innerHTML = `<option value="">All Areas</option>` + zones.map(z => `<option value="${z}">${z}</option>`).join("");
+      document.getElementById("plan-search").value = "";
+      renderPlanClients();
+      document.getElementById("plan-day-modal").style.display = "flex";
+    }
+
+    function renderPlanClients() {
+      const list = document.getElementById("plan-clients-list");
+      const q = (document.getElementById("plan-search").value || "").toLowerCase();
+      const zf = document.getElementById("plan-zone-filter").value;
+      const clients = (boardData && boardData.clients) ? boardData.clients : [];
+      const filtered = clients.filter(c => {
+        if (zf && c.zone !== zf) return false;
+        if (q && !(`${c.name} ${c.address} ${c.zone}`.toLowerCase().includes(q))) return false;
+        return true;
+      });
+      if (!filtered.length) {
+        list.innerHTML = `<div style="padding:12px;color:var(--muted);font-size:0.85rem;">No saved clients found. Add a job or import from Jobber first!</div>`;
+        updatePlanCount();
+        return;
+      }
+      list.innerHTML = filtered.map(c => `
+        <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:6px;background:#f8faf8;cursor:pointer;">
+          <span style="display:flex;align-items:center;gap:8px;">
+            <input type="checkbox" class="plan-cb" value="${c.id}" onchange="updatePlanCount()" />
+            <span>
+              <strong>${c.name}</strong>
+              <span style="font-size:0.78rem;color:var(--muted);"> • ${c.zone} • ${c.address}</span>
+            </span>
+          </span>
+          <span class="badge">${c.default_job_type || "mowing"} (${c.default_duration || 60}m)</span>
+        </label>
+      `).join("");
+      updatePlanCount();
+    }
+
+    function updatePlanCount() {
+      const n = document.querySelectorAll(".plan-cb:checked").length;
+      document.getElementById("plan-selected-count").textContent = `${n} selected`;
+      document.getElementById("plan-submit-btn").textContent = n > 0 ? `Schedule Selected (${n})` : "Schedule Selected";
+    }
+
+    async function submitPlanDay() {
+      const ids = [...document.querySelectorAll(".plan-cb:checked")].map(el => parseInt(el.value, 10));
+      if (!ids.length) {
+        alert("Check at least one client to schedule.");
+        return;
+      }
+      const res = await api("/api/jobs/plan-day", {
+        method: "POST",
+        body: JSON.stringify({
+          scheduled_date: currentDate(),
+          items: ids.map(id => ({ client_id: id })),
+        }),
+      });
+      document.getElementById("plan-day-modal").style.display = "none";
+      showAIResponse("⚡ " + res.summary);
+      await loadBoard();
+    }
+
     function openBulkModal() {
       document.getElementById("bulk-file-input").value = "";
       document.getElementById("jobber-clients-file").value = "";
@@ -1232,7 +1316,7 @@
       document.getElementById("j-equip").value = equip;
     }
 
-    async function submitAddJob() {
+    async function submitAddJob(keepOpen = false) {
       const winVal = document.getElementById("j-window").value;
       const [ws, we] = winVal ? winVal.split("-").map(Number) : [null, null];
       const selectedType = document.getElementById("j-type").value;
@@ -1266,8 +1350,17 @@
         method: "POST",
         body: JSON.stringify(payload),
       });
-      closeAddJob();
       showAIResponse("✅ " + res.summary);
+      if (keepOpen) {
+        document.getElementById("j-saved-client").value = "";
+        document.getElementById("j-client").value = "";
+        document.getElementById("j-address").value = "";
+        document.getElementById("j-access").value = "";
+        document.getElementById("j-notes").value = "";
+        document.getElementById("j-client").focus();
+      } else {
+        closeAddJob();
+      }
       await loadBoard();
     }
 
