@@ -23,7 +23,7 @@ from app.scheduler import (
     rebalance_schedule,
     undo_last_change,
 )
-from app.models import AppSetting, EventLog
+from app.models import AppSetting, Client, EventLog
 
 
 def _build_context(db: Session, target_date: str | None = None) -> dict:
@@ -36,6 +36,18 @@ def _build_context(db: Session, target_date: str | None = None) -> dict:
         "settings": {"work_start_min": ws, "work_end_min": we, "break_buffer_min": bb},
         "warnings": [w["message"] for w in get_warnings(db, d)],
         "zones": [z.name for z in db.query(Zone).all()],
+        "saved_clients": [
+            {
+                "name": c.name,
+                "address": c.address,
+                "zone": c.zone,
+                "access_code": c.access_code,
+                "default_job_type": c.default_job_type,
+                "default_duration": c.default_duration,
+                "notes": c.notes,
+            }
+            for c in db.query(Client).order_by(Client.name.asc()).limit(100).all()
+        ],
         "workers": [
             {"id": w.id, "name": w.name, "status": w.status, "team_id": w.team_id, "can_drive": w.can_drive, "skills": w.skills}
             for w in db.query(Worker).all()

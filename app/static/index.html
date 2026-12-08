@@ -739,10 +739,28 @@
       <div style="margin-bottom:8px;">
         <input type="file" accept=".csv,.txt" onchange="loadBulkFile(this)" style="font-size:0.82rem;" />
       </div>
-      <textarea id="bulk-text" rows="7" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:8px;font-family:ui-monospace,monospace;font-size:0.8rem;" placeholder="Mrs. Alvarez | 55 River Rd | Thornhill | mowing | 60 | truck | Gate #4412&#10;Oakwood Plaza | 200 Main St | North York | hedging | 90 | any | Commercial&#10;Dr. Lin | 18 Pine Ave | Vaughan | tree_work | 120 | truck |"></textarea>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+      <textarea id="bulk-text" rows="5" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:8px;font-family:ui-monospace,monospace;font-size:0.8rem;" placeholder="Mrs. Alvarez | 55 River Rd | Thornhill | mowing | 60 | truck | Gate #4412&#10;Oakwood Plaza | 200 Main St | North York | hedging | 90 | any | Commercial&#10;Dr. Lin | 18 Pine Ave | Vaughan | tree_work | 120 | truck |"></textarea>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
         <button onclick="document.getElementById('bulk-modal').style.display='none'">Cancel</button>
         <button class="primary" onclick="submitBulkJobs()">Import &amp; Auto-Schedule All</button>
+      </div>
+
+      <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+        <h4 style="margin:0 0 6px;">📂 Import Directly From Jobber (This Account Only)</h4>
+        <p style="font-size:0.8rem;color:var(--muted);margin:0 0 10px;">
+          Upload your exported <strong>Jobber Clients CSV</strong> and/or <strong>Jobber Jobs/Visits CSV</strong>. Past jobs are saved as client history for the AI; today's &amp; future jobs are scheduled automatically.
+        </p>
+        <div class="form-grid">
+          <label>Jobber Clients CSV (optional)
+            <input id="jobber-clients-file" type="file" accept=".csv" />
+          </label>
+          <label>Jobber Jobs / Visits CSV (optional)
+            <input id="jobber-jobs-file" type="file" accept=".csv" />
+          </label>
+        </div>
+        <div style="display:flex;justify-content:flex-end;margin-top:10px;">
+          <button class="primary" onclick="submitJobberImport()">📂 Import From Jobber</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1045,6 +1063,33 @@
       document.getElementById("bulk-modal").style.display = "none";
       document.getElementById("bulk-text").value = "";
       showAIResponse("📥 " + res.summary);
+      await loadBoard();
+    }
+
+    function _readFileText(file) {
+      return new Promise((resolve) => {
+        if (!file) return resolve("");
+        const r = new FileReader();
+        r.onload = e => resolve(e.target.result || "");
+        r.readAsText(file);
+      });
+    }
+
+    async function submitJobberImport() {
+      const cFile = document.getElementById("jobber-clients-file").files[0];
+      const jFile = document.getElementById("jobber-jobs-file").files[0];
+      const clients_csv = await _readFileText(cFile);
+      const jobs_csv = await _readFileText(jFile);
+      if (!clients_csv && !jobs_csv) {
+        alert("Please select at least one Jobber CSV file.");
+        return;
+      }
+      const res = await api("/api/import/jobber", {
+        method: "POST",
+        body: JSON.stringify({ clients_csv, jobs_csv }),
+      });
+      document.getElementById("bulk-modal").style.display = "none";
+      showAIResponse("📂 " + res.summary);
       await loadBoard();
     }
 

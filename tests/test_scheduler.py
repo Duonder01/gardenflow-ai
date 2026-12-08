@@ -473,3 +473,50 @@ def test_bulk_csv_import_and_saved_clients(tmp_path):
         assert "Bulk Client B" in client_names
     finally:
         app.dependency_overrides.clear()
+
+
+def test_jobber_csv_import_clients_and_jobs(tmp_path):
+    from datetime import date
+    from app.database import get_db
+    from app.main import app
+
+    db_file = tmp_path / "jobber.db"
+    eng = create_engine(f"sqlite:///{db_file}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=eng)
+    TestSession = sessionmaker(bind=eng)
+
+    def override_get_db():
+        s = TestSession()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        s = TestSession()
+        seed_demo_data(s, target_date=date.today().isoformat())
+        s.close()
+
+        client = TestClient(app)
+        clients_csv = (
+            "First Name,Last Name,Service Street 1,Service City,Notes\n"
+            "Elena,Moreau,77 Maple Ave,Thornhill,Gate code #8821\n"
+        )
+        today_str = date.today().isoformat()
+        jobs_csv = (
+            "Client Name,Service Address,Service City,Title,Start Date,Duration,Frequency,Instructions\n"
+            f"Elena Moreau,77 Maple Ave,Thornhill,Lawn Mowing,2025-05-01,90,Weekly,Past visit\n"
+            f"Elena Moreau,77 Maple Ave,Thornhill,Lawn Mowing,{today_str},90,Weekly,Today visit\n"
+        )
+        res = client.post("/api/import/jobber", json={"clients_csv": clients_csv, "jobs_csv": jobs_csv})
+        assert res.status_code == 200
+        data = res.json()
+        assert data["clients_imported"] == 1
+        assert data["jobs_imported"] == 2
+
+        board = client.get(f"/api/board?target_date={today_str}").json()
+        assert any(c["name"] == "Elena Moreau" and "8821" in c["access_code"] for c in board["clients"])
+        assert any(j["client_name"] == "Elena Moreau" for j in board["jobs"])
+    finally:
+        app.dependency_overrides.clear()

@@ -156,6 +156,11 @@ class BulkJobsIn(BaseModel):
     scheduled_date: Optional[str] = None
 
 
+class JobberImportIn(BaseModel):
+    clients_csv: Optional[str] = ""
+    jobs_csv: Optional[str] = ""
+
+
 class AuthCheckIn(BaseModel):
     email: Optional[str] = ""
     password: Optional[str] = ""
@@ -660,6 +665,7 @@ def _upsert_client(db: Session, name: str, address: str, zone: str, btype: str, 
                 notes=notes,
             )
         )
+    db.flush()
 
 
 @app.post("/api/jobs", dependencies=[Depends(require_auth)])
@@ -772,6 +778,154 @@ def bulk_create_jobs(body: BulkJobsIn, db: Session = Depends(get_db)):
     db.commit()
     res = rebalance_schedule(db, d, reason=f"Bulk imported {created_count} job(s)", snap=snap)
     return {"ok": True, "created": created_count, "summary": f"Imported {created_count} job(s). {res['summary']}", "warnings": res["warnings"]}
+
+
+def _pick_col(row: dict, candidates: list[str]) -> str:
+    lower_map = {k.strip().lower(): (v or "").strip() for k, v in row.items() if k}
+    for cand in candidates:
+        if cand in lower_map and lower_map[cand]:
+            return lower_map[cand]
+    for cand in candidates:
+        if cand == "name":
+            continue
+        for k, v in lower_map.items():
+            if cand in k and v:
+                return v
+    return ""
+
+
+def _parse_any_date(raw: str, fallback: str) -> str:
+    from datetime import datetime
+    s = (raw or "").strip()
+    if not s:
+        return fallback
+    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y", "%d/%m/%Y", "%b %d, %Y", "%B %d, %Y"):
+        try:
+            return datetime.strptime(s[:12].strip(), fmt).date().isoformat()
+        except ValueError:
+            continue
+    return fallback
+
+
+@app.post("/api/import/jobber", dependencies=[Depends(require_auth)])
+def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
+    """
+    Import Clients and Jobs/Visits exported from Jobber CSVs into this account only:
+    - Imports clients into the saved Client directory & creates Zones.
+    - Imports past jobs as 'completed' history (so AI knows past durations/notes without cluttering today).
+    - Imports today/future jobs as 'unassigned' and auto-schedules today's jobs.
+    """
+    import csv
+    import io
+    import re
+
+    if not (body.clients_csv or "").strip() and not (body.jobs_csv or "").strip():
+        raise HTTPException(status_code=400, detail="Please upload at least one Jobber CSV (Clients or Jobs).")
+
+    snap = capture_snapshot(db)
+    today_str = date.today().isoformat()
+    clients_imported = 0
+    jobs_imported = 0
+
+    def ensure_zone(zname: str) -> str:
+        zn = (zname or "").strip() or "Central"
+        if not db.query(Zone).filter(Zone.name == zn).first():
+            zc = geocode_place(zn)
+            db.add(Zone(name=zn, lat=zc[0] if zc else None, lng=zc[1] if zc else None))
+            db.flush()
+        return zn
+
+    # 1. Import Jobber Clients CSV
+    if (body.clients_csv or "").strip():
+        reader = csv.DictReader(io.StringIO(body.clients_csv.strip()))
+        for row in reader:
+            cname = _pick_col(row, ["client name", "company name", "name"])
+            if not cname:
+                fn = _pick_col(row, ["first name"])
+                ln = _pick_col(row, ["last name"])
+                cname = f"{fn} {ln}".strip()
+            if not cname:
+                continue
+            addr = _pick_col(row, ["service street 1", "property street", "street 1", "billing street 1", "address", "street"])
+            city = _pick_col(row, ["service city", "property city", "city", "zone", "area"])
+            zname = ensure_zone(city)
+            notes = _pick_col(row, ["notes", "internal notes", "instructions", "tags"])
+            btype = "Commercial" if "commercial" in notes.lower() else ("HOA / Condo" if "hoa" in notes.lower() else "")
+            access_m = re.search(r"((?:gate|code|pin|key|lockbox)[^,;\n]*)", notes, re.IGNORECASE)
+            access_code = access_m.group(1).strip() if access_m else ""
+            _upsert_client(db, cname, addr or "TBD", zname, btype, access_code, "", "mowing", 60, 3, "any", notes)
+            clients_imported += 1
+
+    # 2. Import Jobber Jobs / Visits CSV
+    if (body.jobs_csv or "").strip():
+        reader = csv.DictReader(io.StringIO(body.jobs_csv.strip()))
+        for row in reader:
+            cname = _pick_col(row, ["client name", "client", "customer", "company name", "name"])
+            if not cname:
+                continue
+            addr = _pick_col(row, ["service address", "property address", "street 1", "address", "street"])
+            city = _pick_col(row, ["service city", "city", "zone", "area"])
+            zname = ensure_zone(city)
+            title = _pick_col(row, ["title", "job title", "line items", "service", "job type"]) or "mowing"
+            tl = title.lower()
+            jtype = title
+            for k, mapped in [("mow", "mowing"), ("lawn", "mowing"), ("hedge", "hedging"), ("tree", "tree_work"), ("plant", "planting"), ("prun", "pruning"), ("weed", "weeding"), ("clean", "cleanup")]:
+                if k in tl:
+                    jtype = mapped
+                    break
+
+            dur_raw = _pick_col(row, ["duration", "hours", "minutes"])
+            dur = 60
+            if dur_raw:
+                m_num = re.search(r"(\d+(?:\.\d+)?)", dur_raw)
+                if m_num:
+                    val = float(m_num.group(1))
+                    dur = int(val * 60) if ("h" in dur_raw.lower() or val <= 10) else int(val)
+            dur = max(15, dur)
+
+            notes = _pick_col(row, ["instructions", "job notes", "notes", "description"])
+            rec_raw = _pick_col(row, ["frequency", "recurring", "schedule"]).lower()
+            rec = "none"
+            for rk in ("biweekly", "bi-weekly", "weekly", "monthly", "yearly"):
+                if rk in rec_raw:
+                    rec = "biweekly" if "bi" in rk else rk
+                    break
+
+            j_date = _parse_any_date(_pick_col(row, ["scheduled date", "start date", "date", "visit date"]), today_str)
+            is_past = j_date < today_str
+            vtype = "truck" if jtype in ("mowing", "tree_work", "cleanup") else "any"
+
+            _upsert_client(db, cname, addr or "TBD", zname, "", "", "", jtype, dur, 3, vtype, notes)
+            jc = geocode_place(addr) or geocode_place(zname)
+            db.add(
+                Job(
+                    client_name=cname,
+                    address=addr or "TBD",
+                    zone=zname,
+                    lat=jc[0] if jc else None,
+                    lng=jc[1] if jc else None,
+                    job_type=jtype,
+                    duration_minutes=dur,
+                    required_workers=3,
+                    required_vehicle_type=vtype,
+                    required_skill=jtype if jtype in ("mowing", "hedging", "tree_work", "planting", "pruning", "weeding", "cleanup") else "",
+                    scheduled_date=j_date,
+                    status="completed" if is_past else "unassigned",
+                    recurrence=rec,
+                    notes=notes,
+                )
+            )
+            jobs_imported += 1
+
+    db.add(EventLog(event_type="jobber_import", description=f"Imported {clients_imported} client(s) and {jobs_imported} job(s) from Jobber.", details=snap))
+    db.commit()
+    rebalance_schedule(db, today_str, reason="Jobber import", snap="")
+    return {
+        "ok": True,
+        "clients_imported": clients_imported,
+        "jobs_imported": jobs_imported,
+        "summary": f"Imported {clients_imported} client(s) and {jobs_imported} job(s) from Jobber into this account.",
+    }
 
 
 @app.post("/api/jobs/{job_id}/update", dependencies=[Depends(require_auth)])
