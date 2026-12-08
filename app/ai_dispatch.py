@@ -10,8 +10,10 @@ from datetime import date, datetime
 from app.models import EventLog, Job, Team, Vehicle, Worker, WorkerAvailability, Zone
 from app.scheduler import (
     _cascade_team_times,
+    auto_form_daily_teams,
     capture_snapshot,
     create_job_with_recurrence,
+    get_schedule_settings,
     get_warnings,
     handle_rain_out,
     handle_sick_call,
@@ -21,21 +23,29 @@ from app.scheduler import (
     rebalance_schedule,
     undo_last_change,
 )
-from app.models import EventLog
+from app.models import AppSetting, EventLog
 
 
 def _build_context(db: Session, target_date: str | None = None) -> dict:
-    jobs_q = db.query(Job)
-    if target_date:
-        jobs_q = jobs_q.filter(Job.scheduled_date == target_date)
+    d = target_date or date.today().isoformat()
+    jobs_q = db.query(Job).filter(Job.scheduled_date == d)
+    ws, we, bb, _ = get_schedule_settings(db)
+    avails = db.query(WorkerAvailability).filter(WorkerAvailability.date == d).all()
     return {
+        "target_date": d,
+        "settings": {"work_start_min": ws, "work_end_min": we, "break_buffer_min": bb},
+        "warnings": [w["message"] for w in get_warnings(db, d)],
         "zones": [z.name for z in db.query(Zone).all()],
         "workers": [
             {"id": w.id, "name": w.name, "status": w.status, "team_id": w.team_id, "can_drive": w.can_drive, "skills": w.skills}
             for w in db.query(Worker).all()
         ],
+        "worker_availabilities_today": [
+            {"worker_id": a.worker_id, "from_min": a.available_from, "until_min": a.available_until, "note": a.note}
+            for a in avails
+        ],
         "teams": [
-            {"id": t.id, "name": t.name, "home_zone": t.home_zone, "vehicle_id": t.vehicle_id, "delay_minutes": t.delay_minutes}
+            {"id": t.id, "name": t.name, "active": t.active, "home_zone": t.home_zone, "vehicle_id": t.vehicle_id, "delay_minutes": t.delay_minutes}
             for t in db.query(Team).all()
         ],
         "vehicles": [
@@ -46,13 +56,17 @@ def _build_context(db: Session, target_date: str | None = None) -> dict:
             {
                 "id": j.id,
                 "client_name": j.client_name,
+                "address": j.address,
                 "zone": j.zone,
                 "job_type": j.job_type,
                 "start_minute": j.start_minute,
                 "duration_minutes": j.duration_minutes,
                 "assigned_team_id": j.assigned_team_id,
+                "required_workers": j.required_workers,
                 "required_vehicle_type": j.required_vehicle_type,
-                "required_equipment": j.required_equipment,
+                "window_start": j.window_start,
+                "window_end": j.window_end,
+                "notes": j.notes,
                 "status": j.status,
             }
             for j in jobs_q.all()
@@ -290,16 +304,26 @@ async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
         '- {"action": "set_worker_availability", "worker_id": <int>, "date": "YYYY-MM-DD", "available_from": <int|null>, "available_until": <int|null>, "note": <str>}  (use when a worker has limited hours on a specific future or current date, e.g. until 13:30 = 810)\n'
         '- {"action": "assign_vehicle", "team_id": <int>, "vehicle_id": <int|null>, "status": "available"|"maintenance"}\n'
         '- {"action": "add_job", "client_name": <str>, "address": <str>, "zone": <str>, "job_type": <str>, "duration_minutes": <int>, "required_workers": <int>, "required_vehicle_type": "any"|"truck"|"van", "required_equipment": <str>, "required_skill": <str>, "recurrence": "none"|"weekly"|"biweekly"|"monthly"|"yearly", "building_type": <str>, "access_code": <str>, "client_present": <str>, "notes": <str>, "priority": "normal"|"high"|"vip"}\n'
+        '- {"action": "set_team_start", "team_id": <int>, "start_zone": <str>}\n'
+        '- {"action": "update_settings", "work_start": <int>, "work_end": <int>, "break_buffer": <int>}\n'
+        '- {"action": "auto_form_teams"}\n'
         '- {"action": "rain_out"}\n'
         '- {"action": "undo"}\n'
         '- {"action": "rebalance"}\n'
-        '- {"action": "note", "message": "<brief explanation of what you changed and why>"}\n'
+        '- {"action": "note", "message": "<clear explanation of what you changed and why, or answer to a question>"}\n'
         f"Current state: {json.dumps(ctx)}\n"
-        "Respond ONLY with a valid JSON array."
+        "Respond ONLY with a valid JSON array of action objects."
     )
 
+    def _unwrap(data):
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict) and isinstance(data.get("actions"), list):
+            return data["actions"]
+        return None
+
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=20.0) as client:
             if gemini_key:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_key}"
                 payload = {
@@ -309,7 +333,7 @@ async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
                 resp = await client.post(url, json=payload)
                 resp.raise_for_status()
                 raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-                return json.loads(raw)
+                return _unwrap(json.loads(raw))
 
             if openai_key:
                 url = "https://api.openai.com/v1/chat/completions"
@@ -326,7 +350,7 @@ async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
                 resp.raise_for_status()
                 raw = resp.json()["choices"][0]["message"]["content"].strip()
                 raw = re.sub(r"^```json\s*|\s*```$", "", raw)
-                return json.loads(raw)
+                return _unwrap(json.loads(raw))
     except Exception:
         return None
 
@@ -504,6 +528,27 @@ def execute_parsed_actions(db: Session, parsed: list[dict], target_date: str, mo
                 },
             )
             summaries.append(f"Added job for {act.get('client_name', 'New Client')} ({res['occurrences']} occurrence(s)). {res['summary']}")
+        elif kind == "auto_form_teams":
+            res = auto_form_daily_teams(db, target_date)
+            summaries.append(res["summary"])
+        elif kind == "set_team_start" and act.get("team_id"):
+            ensure_snap()
+            t = db.query(Team).filter(Team.id == int(act["team_id"])).first()
+            if t:
+                t.home_zone = str(act.get("start_zone") or "Central").strip()
+                needs_cascade = True
+                summaries.append(f"Set {t.name} morning start to {t.home_zone}.")
+        elif kind == "update_settings":
+            ensure_snap()
+            for k in ("work_start", "work_end", "break_buffer"):
+                if act.get(k) is not None:
+                    row = db.query(AppSetting).filter(AppSetting.key == k).first()
+                    if row:
+                        row.value = str(int(act[k]))
+                    else:
+                        db.add(AppSetting(key=k, value=str(int(act[k]))))
+            needs_cascade = True
+            summaries.append("Updated workday hours / break buffer.")
         elif kind == "rebalance":
             res = rebalance_schedule(db, target_date, reason="AI Dispatch rebalance")
             summaries.append(res["summary"])
