@@ -13,6 +13,7 @@ from app.scheduler import (
     handle_sick_call,
     handle_team_delay,
     handle_vehicle_issue,
+    handle_vehicle_restriction,
     rebalance_schedule,
     undo_last_change,
 )
@@ -87,8 +88,19 @@ def _fallback_parse(text: str, ctx: dict) -> tuple[list[dict], str | None]:
             if t["name"].lower() in lower or re.search(rf"\b{re.escape(short)}\b", lower):
                 actions.append({"action": "team_delay", "team_id": t["id"], "delay_minutes": mins})
 
-    # 4. Check for vehicle breakdown / unavailability
-    if any(k in lower for k in ["broke", "broken", "shop", "flat", "unavailable", "no access", "issue", "down", "maintenance"]):
+    # 4. Check for partial vehicle restriction (e.g. tailgate/bed door broke, can't hold mowers) or full breakdown
+    if any(k in lower for k in ["tailgate", "back bed", "door", "slide out", "wheeled", "can't hold", "cant hold", "no mowers"]):
+        for v in ctx["vehicles"]:
+            short_v = v["name"].split("(")[0].strip().lower()
+            if v["name"].lower() in lower or short_v in lower:
+                actions.append({
+                    "action": "vehicle_restrict",
+                    "vehicle_id": v["id"],
+                    "remove_equipment": ["mower_trailer"],
+                    "restrict_tag": "no_wheeled",
+                    "reason": "Cannot safely haul wheeled mowers",
+                })
+    elif any(k in lower for k in ["broke", "broken", "shop", "flat", "unavailable", "no access", "issue", "down", "maintenance"]):
         for v in ctx["vehicles"]:
             short_v = v["name"].split("(")[0].strip().lower()
             if v["name"].lower() in lower or short_v in lower:
@@ -185,6 +197,7 @@ async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
         '- {"action": "worker_active", "worker_id": <int>}\n'
         '- {"action": "team_delay", "team_id": <int>, "delay_minutes": <int>}\n'
         '- {"action": "vehicle_issue", "vehicle_id": <int>, "status": "maintenance"}\n'
+        '- {"action": "vehicle_restrict", "vehicle_id": <int>, "remove_equipment": ["mower_trailer"], "restrict_tag": "no_wheeled", "reason": <str>}  (use when a truck can still drive for hand-tool/hedging jobs, e.g. broken tailgate/door, but cannot haul mowers or wheeled gear)\n'
         '- {"action": "add_job", "client_name": <str>, "address": <str>, "zone": <str>, "job_type": <str>, "duration_minutes": <int>, "required_workers": <int>, "required_vehicle_type": "any"|"truck"|"van", "required_equipment": <str>, "required_skill": <str>, "recurrence": "none"|"weekly"|"biweekly"|"monthly"|"yearly", "building_type": <str>, "access_code": <str>, "client_present": <str>, "notes": <str>, "priority": "normal"|"high"|"vip"}\n'
         '- {"action": "rain_out"}\n'
         '- {"action": "undo"}\n'
@@ -277,6 +290,16 @@ async def process_dispatch_command(db: Session, text: str, target_date: str) -> 
             summaries.append(res["summary"])
         elif kind == "vehicle_issue" and act.get("vehicle_id"):
             res = handle_vehicle_issue(db, int(act["vehicle_id"]), target_date, act.get("status", "maintenance"))
+            summaries.append(res["summary"])
+        elif kind == "vehicle_restrict" and act.get("vehicle_id"):
+            res = handle_vehicle_restriction(
+                db,
+                int(act["vehicle_id"]),
+                target_date,
+                remove_equipment=act.get("remove_equipment", ["mower_trailer"]),
+                restrict_tag=act.get("restrict_tag", "no_wheeled"),
+                reason=act.get("reason", "Cargo/tailgate restriction"),
+            )
             summaries.append(res["summary"])
         elif kind == "add_job":
             zname = (act.get("zone") or "Central").strip()

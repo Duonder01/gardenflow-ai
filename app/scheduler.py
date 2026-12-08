@@ -103,13 +103,24 @@ def vehicle_matches(team: Team, required_type: str) -> bool:
 
 
 def has_equipment(team: Team, required_equipment: str) -> bool:
-    if not required_equipment:
-        return True
     v = team.vehicle
     if not v or v.status != "available":
         return False
     eq_set = {e.strip().lower() for e in (v.equipment or "").split(",") if e.strip()}
+    if not required_equipment:
+        return True
     return required_equipment.strip().lower() in eq_set
+
+
+def vehicle_allows_job(team: Team, job: Job) -> tuple[bool, str]:
+    """Check vehicle restriction tags like no_wheeled against job_type."""
+    v = team.vehicle
+    if not v:
+        return False, "No vehicle"
+    eq_set = {e.strip().lower() for e in (v.equipment or "").split(",") if e.strip()}
+    if "no_wheeled" in eq_set and ((job.job_type or "").lower() == "mowing" or (job.required_equipment or "").lower() == "mower_trailer"):
+        return False, f"{v.name} cannot haul wheeled mowers right now"
+    return True, "OK"
 
 
 def has_skill(team: Team, required_skill: str) -> bool:
@@ -130,6 +141,9 @@ def can_team_do_job(team: Team, job: Job) -> tuple[bool, str]:
         return False, "No available vehicle"
     if not vehicle_matches(team, job.required_vehicle_type):
         return False, f"Requires {job.required_vehicle_type}, team has {team.vehicle.vehicle_type}"
+    ok_v, why_v = vehicle_allows_job(team, job)
+    if not ok_v:
+        return False, why_v
     if not has_equipment(team, job.required_equipment):
         return False, f"Vehicle lacks {job.required_equipment}"
     workers = active_workers(team)
@@ -602,6 +616,36 @@ def handle_vehicle_issue(db: Session, vehicle_id: int, target_date: str, status:
     return {
         "actions": actions,
         "summary": " ".join(actions),
+        "warnings": rebal["warnings"],
+    }
+
+
+def handle_vehicle_restriction(
+    db: Session,
+    vehicle_id: int,
+    target_date: str,
+    remove_equipment: list[str] | None = None,
+    restrict_tag: str = "no_wheeled",
+    reason: str = "Tailgate / cargo restriction",
+) -> dict:
+    """Keep a vehicle driving for light/hand-tool jobs while removing unsafe equipment/wheeled cargo and reassigning affected jobs."""
+    snap = capture_snapshot(db)
+    vehicle = db.query(Vehicle).filter(Vehicle.id == vehicle_id).first()
+    if not vehicle:
+        raise ValueError("Vehicle not found")
+
+    to_remove = {e.strip().lower() for e in (remove_equipment or ["mower_trailer"]) if e.strip()}
+    current_eq = [e.strip() for e in (vehicle.equipment or "").split(",") if e.strip() and e.strip().lower() not in to_remove]
+    if restrict_tag and restrict_tag.lower() not in {e.lower() for e in current_eq}:
+        current_eq.append(restrict_tag)
+    vehicle.equipment = ",".join(current_eq)
+
+    db.flush()
+    rebal = rebalance_schedule(db, target_date, reason=f"{vehicle.name} restricted ({reason})", snap=snap)
+    summary = f"Restricted {vehicle.name} ({reason}; kept active for non-wheeled jobs). {rebal['summary']}"
+    return {
+        "actions": [summary],
+        "summary": summary,
         "warnings": rebal["warnings"],
     }
 

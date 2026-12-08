@@ -320,3 +320,22 @@ def test_custom_zones_recurrence_and_ai_site_details(db):
     assert vega_job.building_type == "Townhouse"
     assert "4412" in vega_job.access_code
     assert vega_job.client_present == "Not Home"
+
+
+def test_ai_partial_vehicle_tailgate_restriction_keeps_non_wheeled_jobs(db):
+    res = asyncio.run(
+        process_dispatch_command(
+            db,
+            "The back bed door on Truck 1 broke off so it can't hold lawn mowers or things with wheels",
+            "2026-12-07",
+        )
+    )
+    assert res["ok"] is True
+    team_alpha = db.query(Team).filter(Team.name == "Team Alpha").first()
+    # Team Alpha's Truck 1 should still be available, NOT taken completely offline
+    assert team_alpha.vehicle.status == "available"
+    assert "no_wheeled" in team_alpha.vehicle.equipment
+    # Team Alpha should no longer have any mowing jobs, but should keep its hedging job (Mrs. Henderson)
+    alpha_jobs = db.query(Job).filter(Job.assigned_team_id == team_alpha.id, Job.scheduled_date == "2026-12-07").all()
+    assert all(j.job_type != "mowing" for j in alpha_jobs)
+    assert any(j.client_name == "Mrs. Henderson" for j in alpha_jobs)
