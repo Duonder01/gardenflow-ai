@@ -254,3 +254,51 @@ def test_first_time_setup_wizard_api(tmp_path, monkeypatch):
         assert data["teams"][0]["workers"][0]["name"] == "John Doe"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_custom_zones_recurrence_and_ai_site_details(db):
+    from app.models import Zone
+    from app.scheduler import create_job_with_recurrence
+
+    db.add(Zone(name="Northside"))
+    db.commit()
+
+    # Create a weekly job
+    res = create_job_with_recurrence(
+        db,
+        {
+            "client_name": "Northside Condo",
+            "address": "880 Pine St",
+            "zone": "Northside",
+            "job_type": "mowing",
+            "duration_minutes": 60,
+            "required_workers": 3,
+            "required_vehicle_type": "truck",
+            "scheduled_date": "2026-12-07",
+            "recurrence": "weekly",
+            "building_type": "HOA / Condo",
+            "access_code": "Gate #901",
+            "client_present": "Not Home",
+            "notes": "Backyard gate on left",
+        },
+    )
+    assert res["occurrences"] == 8
+    assert db.query(Job).filter(Job.client_name == "Northside Condo").count() == 8
+
+    # AI dispatcher extracts address, building type, gate code, and client presence
+    ai_res = asyncio.run(
+        process_dispatch_command(
+            db,
+            "Add a biweekly mowing job for Mrs. Vega at 410 Elm St in Northside, townhouse, gate code #4412, won't be home, needs truck",
+            "2026-12-07",
+        )
+    )
+    assert ai_res["ok"] is True
+    vega_job = db.query(Job).filter(Job.client_name == "Mrs. Vega").first()
+    assert vega_job is not None
+    assert vega_job.address == "410 Elm St"
+    assert vega_job.zone == "Northside"
+    assert vega_job.recurrence == "biweekly"
+    assert vega_job.building_type == "Townhouse"
+    assert "4412" in vega_job.access_code
+    assert vega_job.client_present == "Not Home"

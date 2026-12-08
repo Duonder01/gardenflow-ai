@@ -1,6 +1,6 @@
 from datetime import date
 from sqlalchemy.orm import Session
-from app.models import EventLog, Job, Team, Vehicle, Worker
+from app.models import EventLog, Job, Team, Vehicle, Worker, Zone
 
 
 def seed_demo_data(db: Session, target_date: str | None = None) -> None:
@@ -9,6 +9,11 @@ def seed_demo_data(db: Session, target_date: str | None = None) -> None:
         return
 
     today = target_date or date.today().isoformat()
+
+    for zname in ["Central", "Oakwood", "Riverside", "Maple Grove", "Downtown"]:
+        if not db.query(Zone).filter(Zone.name == zname).first():
+            db.add(Zone(name=zname))
+    db.flush()
 
     vehicles = [
         Vehicle(name="Truck 1 (F-250 + Trailer)", vehicle_type="truck", capacity=5, equipment="mower_trailer,hedgers", status="available"),

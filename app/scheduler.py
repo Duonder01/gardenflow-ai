@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import calendar
 import json
 from datetime import date, timedelta
 from sqlalchemy.orm import Session
@@ -636,4 +637,49 @@ def handle_rain_out(db: Session, from_date: str, to_date: str | None = None) -> 
         "to_date": to_date,
         "summary": f"Moved {len(jobs)} remaining job(s) from {from_date} to {to_date}. {rebal['summary']}",
         "warnings": rebal["warnings"],
+    }
+
+
+def _add_months(d: date, months: int) -> date:
+    m = d.month - 1 + months
+    year = d.year + m // 12
+    month = m % 12 + 1
+    day = min(d.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
+
+
+def create_job_with_recurrence(db: Session, job_data: dict) -> dict:
+    """Create a job and, if recurrence is set, generate upcoming occurrences and auto-schedule them."""
+    snap = capture_snapshot(db)
+    base_date = date.fromisoformat(job_data["scheduled_date"])
+    rec = (job_data.get("recurrence") or "none").lower()
+
+    dates: list[str] = [base_date.isoformat()]
+    if rec == "weekly":
+        dates = [(base_date + timedelta(weeks=i)).isoformat() for i in range(8)]
+    elif rec == "biweekly":
+        dates = [(base_date + timedelta(weeks=2 * i)).isoformat() for i in range(6)]
+    elif rec == "monthly":
+        dates = [_add_months(base_date, i).isoformat() for i in range(6)]
+    elif rec == "yearly":
+        dates = [_add_months(base_date, 12 * i).isoformat() for i in range(2)]
+
+    first_job = None
+    for d_str in dates:
+        j = Job(**{**job_data, "scheduled_date": d_str, "status": "unassigned"})
+        db.add(j)
+        db.flush()
+        if first_job is None:
+            first_job = j
+
+    db.commit()
+    res = rebalance_schedule(db, dates[0], reason=f"New job ({job_data['client_name']})", snap=snap)
+    for future_d in dates[1:]:
+        rebalance_schedule(db, future_d, reason=f"Recurring ({rec}) {job_data['client_name']}", snap="")
+
+    return {
+        "job_id": first_job.id if first_job else None,
+        "occurrences": len(dates),
+        "recurrence": rec,
+        **res,
     }

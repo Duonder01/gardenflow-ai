@@ -1,5 +1,5 @@
 import os
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./gardenflow.db")
@@ -13,6 +13,24 @@ connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite")
 engine = create_engine(DATABASE_URL, connect_args=connect_args)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
+
+
+def ensure_schema_migrations() -> None:
+    """Safely add new columns to existing SQLite/PostgreSQL tables without losing data."""
+    inspector = inspect(engine)
+    if "jobs" not in inspector.get_table_names():
+        return
+    existing_cols = {col["name"] for col in inspector.get_columns("jobs")}
+    new_cols = {
+        "recurrence": "VARCHAR(20) DEFAULT 'none'",
+        "building_type": "VARCHAR(60) DEFAULT ''",
+        "access_code": "VARCHAR(120) DEFAULT ''",
+        "client_present": "VARCHAR(60) DEFAULT ''",
+    }
+    with engine.begin() as conn:
+        for col_name, col_def in new_cols.items():
+            if col_name not in existing_cols:
+                conn.execute(text(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_def}"))
 
 
 def get_db():

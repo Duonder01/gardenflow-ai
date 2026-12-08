@@ -16,11 +16,12 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.ai_dispatch import process_dispatch_command
-from app.database import Base, engine, get_db, SessionLocal
+from app.database import Base, engine, ensure_schema_migrations, get_db, SessionLocal
 from app.gumroad import verify_gumroad_license
-from app.models import EventLog, Job, Team, Vehicle, Worker
+from app.models import EventLog, Job, Team, Vehicle, Worker, Zone
 from app.scheduler import (
     capture_snapshot,
+    create_job_with_recurrence,
     fmt_time,
     get_team_packing_list,
     get_warnings,
@@ -36,6 +37,7 @@ from app.seed import seed_demo_data
 load_dotenv()
 
 Base.metadata.create_all(bind=engine)
+ensure_schema_migrations()
 
 app = FastAPI(title="GardenFlow AI Dispatch", version="1.1.0")
 
@@ -111,6 +113,10 @@ class JobCreateIn(BaseModel):
     window_end: Optional[int] = None
     priority: str = "normal"
     scheduled_date: Optional[str] = None
+    recurrence: str = "none"
+    building_type: str = ""
+    access_code: str = ""
+    client_present: str = ""
     notes: str = ""
 
 
@@ -152,9 +158,14 @@ class SetupWorkerIn(BaseModel):
 
 
 class CompanySetupIn(BaseModel):
+    zones: list[str] = []
     vehicles: list[SetupVehicleIn]
     teams: list[SetupTeamIn]
     workers: list[SetupWorkerIn]
+
+
+class ZoneIn(BaseModel):
+    name: str
 
 
 class CreateTeamIn(BaseModel):
@@ -244,11 +255,17 @@ def get_board(target_date: Optional[str] = None, db: Session = Depends(get_db)):
     )
     logs = db.query(EventLog).order_by(EventLog.id.desc()).limit(25).all()
     can_undo = any(l.details and l.details.startswith("{") for l in logs)
+    db_zones = [z.name for z in db.query(Zone).order_by(Zone.id.asc()).all()]
+    extra_zones = {t.home_zone for t in teams if t.home_zone} | {j.zone for j in jobs if j.zone}
+    all_zones = db_zones + sorted(z for z in extra_zones if z not in db_zones)
+    if not all_zones:
+        all_zones = ["Central"]
 
     return {
         "date": d,
         "needs_setup": len(teams) == 0,
         "can_undo": can_undo,
+        "zones": all_zones,
         "warnings": get_warnings(db, d),
         "teams": [
             {
@@ -335,7 +352,11 @@ def get_board(target_date: Optional[str] = None, db: Session = Depends(get_db)):
                 "end_formatted": fmt_time(j.start_minute + j.duration_minutes) if j.start_minute is not None else "",
                 "assigned_team_id": j.assigned_team_id,
                 "status": j.status,
-                "notes": j.notes,
+                "recurrence": j.recurrence or "none",
+                "building_type": j.building_type or "",
+                "access_code": j.access_code or "",
+                "client_present": j.client_present or "",
+                "notes": j.notes or "",
             }
             for j in jobs
         ],
@@ -378,6 +399,15 @@ def get_daily_routes(target_date: Optional[str] = None, db: Session = Depends(ge
             lines.append(
                 f"  {i}. {fmt_time(j.start_minute)}–{fmt_time((j.start_minute or 0) + j.duration_minutes)} | {j.client_name} ({j.address}) [{j.job_type}]"
             )
+            details = []
+            if j.building_type:
+                details.append(f"Type: {j.building_type}")
+            if j.access_code:
+                details.append(f"Access: {j.access_code}")
+            if j.client_present:
+                details.append(f"Client: {j.client_present}")
+            if details:
+                lines.append(f"     {' | '.join(details)}")
             if j.notes:
                 lines.append(f"     Note: {j.notes}")
         if not jobs:
@@ -470,28 +500,32 @@ def update_vehicle_status(vehicle_id: int, body: VehicleStatusIn, db: Session = 
 @app.post("/api/jobs", dependencies=[Depends(require_auth)])
 def create_job(body: JobCreateIn, db: Session = Depends(get_db)):
     d = body.scheduled_date or date.today().isoformat()
-    snap = capture_snapshot(db)
-    job = Job(
-        client_name=body.client_name,
-        address=body.address,
-        zone=body.zone,
-        job_type=body.job_type,
-        duration_minutes=body.duration_minutes,
-        required_workers=body.required_workers,
-        required_vehicle_type=body.required_vehicle_type,
-        required_equipment=body.required_equipment,
-        required_skill=body.required_skill,
-        window_start=body.window_start,
-        window_end=body.window_end,
-        priority=body.priority,
-        scheduled_date=d,
-        status="unassigned",
-        notes=body.notes,
+    if body.zone.strip() and not db.query(Zone).filter(Zone.name == body.zone.strip()).first():
+        db.add(Zone(name=body.zone.strip()))
+        db.flush()
+    return create_job_with_recurrence(
+        db,
+        {
+            "client_name": body.client_name,
+            "address": body.address,
+            "zone": body.zone.strip() or "Central",
+            "job_type": body.job_type,
+            "duration_minutes": body.duration_minutes,
+            "required_workers": body.required_workers,
+            "required_vehicle_type": body.required_vehicle_type,
+            "required_equipment": body.required_equipment,
+            "required_skill": body.required_skill,
+            "window_start": body.window_start,
+            "window_end": body.window_end,
+            "priority": body.priority,
+            "scheduled_date": d,
+            "recurrence": body.recurrence,
+            "building_type": body.building_type,
+            "access_code": body.access_code,
+            "client_present": body.client_present,
+            "notes": body.notes,
+        },
     )
-    db.add(job)
-    db.commit()
-    res = rebalance_schedule(db, d, reason=f"New job ({job.client_name})", snap=snap)
-    return {"job_id": job.id, **res}
 
 
 @app.post("/api/jobs/{job_id}/update", dependencies=[Depends(require_auth)])
@@ -518,9 +552,19 @@ def update_job(job_id: int, body: JobReassignIn, db: Session = Depends(get_db)):
 
 @app.post("/api/setup", dependencies=[Depends(require_auth)])
 def company_setup(body: CompanySetupIn, db: Session = Depends(get_db)):
-    """First-time company setup: creates initial vehicles, teams, and workers."""
+    """First-time company setup: creates initial zones, vehicles, teams, and workers."""
     if not body.teams:
         raise HTTPException(status_code=400, detail="Please add at least one team.")
+
+    for zname in body.zones:
+        zn = zname.strip()
+        if zn and not db.query(Zone).filter(Zone.name == zn).first():
+            db.add(Zone(name=zn))
+    for t in body.teams:
+        zn = t.home_zone.strip()
+        if zn and not db.query(Zone).filter(Zone.name == zn).first():
+            db.add(Zone(name=zn))
+    db.flush()
 
     created_vehicles: list[Vehicle] = []
     for v in body.vehicles:
@@ -620,13 +664,29 @@ def add_worker(body: CreateWorkerIn, db: Session = Depends(get_db)):
     return {"ok": True, "id": worker.id}
 
 
+@app.post("/api/zones", dependencies=[Depends(require_auth)])
+def add_zone(body: ZoneIn, db: Session = Depends(get_db)):
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Zone name required")
+    existing = db.query(Zone).filter(Zone.name == name).first()
+    if existing:
+        return {"ok": True, "id": existing.id, "name": existing.name}
+    z = Zone(name=name)
+    db.add(z)
+    db.add(EventLog(event_type="zone", description=f"Added service zone: {name}"))
+    db.commit()
+    return {"ok": True, "id": z.id, "name": z.name}
+
+
 @app.post("/api/company/clear", dependencies=[Depends(require_auth)])
 def clear_company_data(db: Session = Depends(get_db)):
-    """Wipe all teams, workers, vehicles, and jobs so the First-Time Setup Wizard opens."""
+    """Wipe all teams, workers, vehicles, zones, and jobs so the First-Time Setup Wizard opens."""
     db.query(Job).delete()
     db.query(Worker).delete()
     db.query(Team).delete()
     db.query(Vehicle).delete()
+    db.query(Zone).delete()
     db.query(EventLog).delete()
     db.commit()
     return {"ok": True, "message": "Cleared all data for fresh setup."}
@@ -638,6 +698,7 @@ def reset_demo(target_date: Optional[str] = None, db: Session = Depends(get_db))
     db.query(Worker).delete()
     db.query(Team).delete()
     db.query(Vehicle).delete()
+    db.query(Zone).delete()
     db.query(EventLog).delete()
     db.commit()
     seed_demo_data(db, target_date=target_date)

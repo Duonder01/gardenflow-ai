@@ -6,8 +6,9 @@ import re
 import httpx
 from sqlalchemy.orm import Session
 
-from app.models import Job, Team, Vehicle, Worker
+from app.models import Job, Team, Vehicle, Worker, Zone
 from app.scheduler import (
+    create_job_with_recurrence,
     handle_rain_out,
     handle_sick_call,
     handle_team_delay,
@@ -19,6 +20,7 @@ from app.scheduler import (
 
 def _build_context(db: Session) -> dict:
     return {
+        "zones": [z.name for z in db.query(Zone).all()],
         "workers": [{"id": w.id, "name": w.name, "status": w.status, "team_id": w.team_id} for w in db.query(Worker).all()],
         "teams": [{"id": t.id, "name": t.name, "home_zone": t.home_zone, "delay_minutes": t.delay_minutes} for t in db.query(Team).all()],
         "vehicles": [{"id": v.id, "name": v.name, "type": v.vehicle_type, "equipment": v.equipment, "status": v.status} for v in db.query(Vehicle).all()],
@@ -98,22 +100,55 @@ def _fallback_parse(text: str, ctx: dict) -> tuple[list[dict], str | None]:
         dur = int(dur_match.group(1)) if dur_match else 60
         req_v = "truck" if "truck" in lower else ("van" if "van" in lower else "any")
         req_eq = "chipper" if "chipper" in lower else ("mower_trailer" if "trailer" in lower else "")
-        zone = "Central"
-        for z in ["Oakwood", "Riverside", "Maple Grove", "Downtown"]:
+        zone = ctx["zones"][0] if ctx.get("zones") else "Central"
+        for z in ctx.get("zones", []):
             if z.lower() in lower:
                 zone = z
                 break
+
+        addr_match = re.search(r"\bat\s+([0-9]+\s+[A-Za-z0-9\s.]+?)(?:\s+in\s+|,|$)", text, re.IGNORECASE)
+        address = addr_match.group(1).strip() if addr_match else f"{zone} Area"
+
         client_match = re.search(r"for\s+([A-Z][A-Za-z.\s']+?)(?:\s+in\s+|\s+at\s+|,|$)", text)
         client = client_match.group(1).strip() if client_match else "New Client"
+
         jtype = "mowing"
         for jt in ["mowing", "hedging", "tree_work", "planting", "pruning", "weeding", "cleanup"]:
             if jt.replace("_", " ") in lower or jt in lower:
                 jtype = jt
                 break
+
+        rec = "none"
+        if "biweekly" in lower or "bi-weekly" in lower or "every 2 weeks" in lower:
+            rec = "biweekly"
+        elif "weekly" in lower or "every week" in lower:
+            rec = "weekly"
+        elif "monthly" in lower or "every month" in lower:
+            rec = "monthly"
+        elif "yearly" in lower or "annual" in lower:
+            rec = "yearly"
+
+        btype = ""
+        for bt in ["residential", "commercial", "hoa", "condo", "townhouse", "apartment"]:
+            if bt in lower:
+                btype = bt.upper() if bt == "hoa" else bt.title()
+                break
+
+        access_match = re.search(r"((?:gate\s*code|code|pin|key|lockbox)\s*[:#]?\s*[A-Za-z0-9#* -]+)", text, re.IGNORECASE)
+        access_code = access_match.group(1).strip(" ,.") if access_match else ""
+
+        client_present = ""
+        if any(p in lower for p in ["won't be home", "wont be home", "not home", "nobody home", "no one home"]):
+            client_present = "Not Home"
+        elif any(p in lower for p in ["will be home", "client home", "is home", "be there"]):
+            client_present = "Home"
+        elif "call" in lower:
+            client_present = "Call on Arrival"
+
         actions.append({
             "action": "add_job",
             "client_name": client,
-            "address": f"{zone} Area",
+            "address": address,
             "zone": zone,
             "job_type": jtype,
             "duration_minutes": dur,
@@ -121,6 +156,11 @@ def _fallback_parse(text: str, ctx: dict) -> tuple[list[dict], str | None]:
             "required_vehicle_type": req_v,
             "required_equipment": req_eq,
             "required_skill": jtype,
+            "recurrence": rec,
+            "building_type": btype,
+            "access_code": access_code,
+            "client_present": client_present,
+            "notes": text.strip(),
             "priority": "high" if "urgent" in lower or "vip" in lower else "normal",
         })
 
@@ -145,7 +185,7 @@ async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
         '- {"action": "worker_active", "worker_id": <int>}\n'
         '- {"action": "team_delay", "team_id": <int>, "delay_minutes": <int>}\n'
         '- {"action": "vehicle_issue", "vehicle_id": <int>, "status": "maintenance"}\n'
-        '- {"action": "add_job", "client_name": <str>, "address": <str>, "zone": <str>, "job_type": <str>, "duration_minutes": <int>, "required_workers": <int>, "required_vehicle_type": "any"|"truck"|"van", "required_equipment": <str>, "required_skill": <str>, "priority": "normal"|"high"|"vip"}\n'
+        '- {"action": "add_job", "client_name": <str>, "address": <str>, "zone": <str>, "job_type": <str>, "duration_minutes": <int>, "required_workers": <int>, "required_vehicle_type": "any"|"truck"|"van", "required_equipment": <str>, "required_skill": <str>, "recurrence": "none"|"weekly"|"biweekly"|"monthly"|"yearly", "building_type": <str>, "access_code": <str>, "client_present": <str>, "notes": <str>, "priority": "normal"|"high"|"vip"}\n'
         '- {"action": "rain_out"}\n'
         '- {"action": "undo"}\n'
         '- {"action": "rebalance"}\n'
@@ -239,24 +279,32 @@ async def process_dispatch_command(db: Session, text: str, target_date: str) -> 
             res = handle_vehicle_issue(db, int(act["vehicle_id"]), target_date, act.get("status", "maintenance"))
             summaries.append(res["summary"])
         elif kind == "add_job":
-            job = Job(
-                client_name=act.get("client_name", "New Client"),
-                address=act.get("address", "TBD"),
-                zone=act.get("zone", "Central"),
-                job_type=act.get("job_type", "mowing"),
-                duration_minutes=int(act.get("duration_minutes", 60)),
-                required_workers=int(act.get("required_workers", 3)),
-                required_vehicle_type=act.get("required_vehicle_type", "any"),
-                required_equipment=act.get("required_equipment", ""),
-                required_skill=act.get("required_skill", ""),
-                priority=act.get("priority", "normal"),
-                scheduled_date=target_date,
-                status="unassigned",
+            zname = (act.get("zone") or "Central").strip()
+            if zname and not db.query(Zone).filter(Zone.name == zname).first():
+                db.add(Zone(name=zname))
+                db.flush()
+            res = create_job_with_recurrence(
+                db,
+                {
+                    "client_name": act.get("client_name", "New Client"),
+                    "address": act.get("address", "TBD"),
+                    "zone": zname,
+                    "job_type": act.get("job_type", "mowing"),
+                    "duration_minutes": int(act.get("duration_minutes", 60)),
+                    "required_workers": int(act.get("required_workers", 3)),
+                    "required_vehicle_type": act.get("required_vehicle_type", "any"),
+                    "required_equipment": act.get("required_equipment", ""),
+                    "required_skill": act.get("required_skill", ""),
+                    "recurrence": act.get("recurrence", "none"),
+                    "building_type": act.get("building_type", ""),
+                    "access_code": act.get("access_code", ""),
+                    "client_present": act.get("client_present", ""),
+                    "notes": act.get("notes", ""),
+                    "priority": act.get("priority", "normal"),
+                    "scheduled_date": target_date,
+                },
             )
-            db.add(job)
-            db.commit()
-            res = rebalance_schedule(db, target_date, reason=f"Added job for {job.client_name}")
-            summaries.append(f"Added job for {job.client_name}. {res['summary']}")
+            summaries.append(f"Added job for {act.get('client_name', 'New Client')} ({res['occurrences']} occurrence(s)). {res['summary']}")
         elif kind == "rebalance":
             res = rebalance_schedule(db, target_date, reason="AI Dispatch rebalance")
             summaries.append(res["summary"])

@@ -4,6 +4,13 @@ from sqlalchemy.orm import relationship
 from app.database import Base
 
 
+class Zone(Base):
+    __tablename__ = "zones"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(80), unique=True, nullable=False)
+
+
 class Vehicle(Base):
     __tablename__ = "vehicles"
 
@@ -65,6 +72,10 @@ class Job(Base):
     start_minute = Column(Integer, nullable=True)  # minutes from 00:00 (e.g. 480 = 08:00)
     assigned_team_id = Column(Integer, ForeignKey("teams.id"), nullable=True)
     status = Column(String(20), default="scheduled")  # "scheduled", "in_progress", "delayed", "completed", "unassigned"
+    recurrence = Column(String(20), default="none")  # "none", "weekly", "biweekly", "monthly", "yearly"
+    building_type = Column(String(60), default="")   # e.g. "Residential", "Commercial", "HOA"
+    access_code = Column(String(120), default="")    # gate code, key/lockbox info
+    client_present = Column(String(60), default="")  # e.g. "Home", "Not Home", "Call Ahead"
     notes = Column(Text, default="")
 
     team = relationship("Team", back_populates="jobs")

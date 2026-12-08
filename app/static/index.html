@@ -463,15 +463,22 @@
           <button onclick="resetDemo()">✨ Load Sample Demo Instead</button>
         </div>
 
-        <h3 style="margin-top:16px;">1. Trucks &amp; Vans</h3>
+        <h3 style="margin-top:16px;">1. Service Zones / Areas (Add as many as you need)</h3>
+        <div id="setup-zones" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;"></div>
+        <div style="display:flex;gap:8px;margin-bottom:10px;">
+          <input id="setup-zone-input" placeholder="Add zone/area (e.g. Northside, West End, Downtown)..." style="flex:1;padding:7px;border:1px solid var(--border);border-radius:7px;" onkeydown="if(event.key==='Enter') addSetupZoneFromInput()" />
+          <button class="small" onclick="addSetupZoneFromInput()">+ Add Zone</button>
+        </div>
+
+        <h3 style="margin-top:16px;">2. Trucks &amp; Vans</h3>
         <div id="setup-vehicles" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;"></div>
         <button class="small" onclick="addSetupVehicle()">+ Add Vehicle</button>
 
-        <h3 style="margin-top:18px;">2. Teams</h3>
+        <h3 style="margin-top:18px;">3. Teams</h3>
         <div id="setup-teams" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;"></div>
         <button class="small" onclick="addSetupTeam()">+ Add Team</button>
 
-        <h3 style="margin-top:18px;">3. Workers</h3>
+        <h3 style="margin-top:18px;">4. Workers</h3>
         <div id="setup-workers" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;"></div>
         <button class="small" onclick="addSetupWorker()">+ Add Worker</button>
 
@@ -536,6 +543,15 @@
       </div>
 
       <div class="panel">
+        <h3>📍 Service Zones / Areas</h3>
+        <div id="zones-list" class="crew-list" style="margin-bottom:10px;"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <input id="new-zone-name" placeholder="Add new zone/neighborhood..." style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" onkeydown="if(event.key==='Enter') quickAddZone()" />
+          <button class="primary small" onclick="quickAddZone()">+ Add Zone</button>
+        </div>
+      </div>
+
+      <div class="panel">
         <h3>🚚 Trucks & Van Fleet</h3>
         <div id="fleet-list" style="display:flex;flex-direction:column;gap:8px;"></div>
         <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
@@ -581,15 +597,12 @@
 
       <div class="form-grid">
         <label class="full">Client Name <input id="j-client" placeholder="e.g. Mrs. Alvarez" /></label>
-        <label class="full">Address <input id="j-address" placeholder="e.g. 55 River Rd" /></label>
+        <label class="full">Street Address <input id="j-address" placeholder="e.g. 55 River Rd, Apt B" /></label>
         <label>Zone / Area
-          <select id="j-zone">
-            <option>Oakwood</option>
-            <option>Riverside</option>
-            <option>Maple Grove</option>
-            <option>Downtown</option>
-            <option>Central</option>
-          </select>
+          <select id="j-zone" onchange="toggleCustomZone()"></select>
+        </label>
+        <label id="j-zone-custom-wrap" style="display:none;">
+          New Zone Name <input id="j-zone-custom" placeholder="e.g. Northside" />
         </label>
         <label>Job Type
           <select id="j-type" onchange="toggleCustomJobType()">
@@ -608,6 +621,33 @@
         </label>
         <label>Duration (minutes) <input id="j-dur" type="number" value="60" min="15" step="15" /></label>
         <label>Workers Needed <input id="j-workers" type="number" value="3" min="1" max="6" /></label>
+        <label>Repeat Schedule
+          <select id="j-recurrence">
+            <option value="none">One-Time</option>
+            <option value="weekly">Weekly (next 8 weeks)</option>
+            <option value="biweekly">Bi-Weekly (every 2 weeks)</option>
+            <option value="monthly">Monthly (next 6 months)</option>
+            <option value="yearly">Yearly</option>
+          </select>
+        </label>
+        <label>Building Type
+          <select id="j-building">
+            <option value="">Unspecified</option>
+            <option value="Residential">Residential</option>
+            <option value="Commercial">Commercial</option>
+            <option value="HOA / Condo">HOA / Condo</option>
+            <option value="Townhouse">Townhouse</option>
+          </select>
+        </label>
+        <label>Client Home?
+          <select id="j-present">
+            <option value="">Unknown / Either</option>
+            <option value="Home">Client Will Be Home</option>
+            <option value="Not Home">Client Not Home</option>
+            <option value="Call on Arrival">Call on Arrival</option>
+          </select>
+        </label>
+        <label>Gate Code / Key / Access <input id="j-access" placeholder="e.g. Gate #4412, key under mat" /></label>
         <label>Required Vehicle
           <select id="j-vehicle">
             <option value="any">Any (Truck or Van)</option>
@@ -637,6 +677,7 @@
             <option value="vip">VIP</option>
           </select>
         </label>
+        <label class="full">Extra Notes <input id="j-notes" placeholder="e.g. Dog in backyard, park on side street..." /></label>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
         <button onclick="closeAddJob()">Cancel</button>
@@ -868,8 +909,20 @@
       location.reload();
     }
 
-    function openAddJob() { document.getElementById("job-modal").style.display = "flex"; }
+    function openAddJob() {
+      const zSel = document.getElementById("j-zone");
+      const zones = (boardData && boardData.zones) ? boardData.zones : ["Central"];
+      zSel.innerHTML = zones.map(z => `<option value="${z}">${z}</option>`).join("") +
+        `<option value="__other__">+ Other (type new zone)...</option>`;
+      toggleCustomZone();
+      document.getElementById("job-modal").style.display = "flex";
+    }
     function closeAddJob() { document.getElementById("job-modal").style.display = "none"; }
+
+    function toggleCustomZone() {
+      const isOther = document.getElementById("j-zone").value === "__other__";
+      document.getElementById("j-zone-custom-wrap").style.display = isOther ? "flex" : "none";
+    }
 
     function toggleCustomJobType() {
       const isOther = document.getElementById("j-type").value === "other";
@@ -891,11 +944,14 @@
       const selectedType = document.getElementById("j-type").value;
       const customType = document.getElementById("j-type-custom").value.trim();
       const jtype = selectedType === "other" ? (customType || "custom") : selectedType;
+      const selectedZone = document.getElementById("j-zone").value;
+      const customZone = document.getElementById("j-zone-custom").value.trim();
+      const zone = selectedZone === "__other__" ? (customZone || "Central") : selectedZone;
 
       const payload = {
         client_name: document.getElementById("j-client").value.trim() || "New Client",
         address: document.getElementById("j-address").value.trim() || "TBD",
-        zone: document.getElementById("j-zone").value,
+        zone,
         job_type: jtype,
         duration_minutes: parseInt(document.getElementById("j-dur").value, 10) || 60,
         required_workers: parseInt(document.getElementById("j-workers").value, 10) || 3,
@@ -904,6 +960,11 @@
         required_skill: selectedType === "other" ? "" : jtype,
         window_start: ws,
         window_end: we,
+        recurrence: document.getElementById("j-recurrence").value,
+        building_type: document.getElementById("j-building").value,
+        client_present: document.getElementById("j-present").value,
+        access_code: document.getElementById("j-access").value.trim(),
+        notes: document.getElementById("j-notes").value.trim(),
         priority: document.getElementById("j-prio").value,
         scheduled_date: currentDate(),
       };
@@ -922,7 +983,14 @@
         : "";
       const eqBadge = j.required_equipment ? `<span class="badge">${j.required_equipment}</span>` : "";
       const winBadge = j.window_formatted ? `<span class="badge win">⏰ ${j.window_formatted}</span>` : "";
+      const recBadge = j.recurrence && j.recurrence !== "none" ? `<span class="badge">🔁 ${j.recurrence}</span>` : "";
       const pBadge = j.priority !== "normal" ? `<span class="badge vip">${j.priority}</span>` : "";
+      const siteBits = [
+        j.building_type,
+        j.access_code ? `🔑 ${j.access_code}` : "",
+        j.client_present ? `👤 ${j.client_present}` : "",
+        j.notes,
+      ].filter(Boolean).join(" • ");
       const teamOptions = teams.map(t =>
         `<option value="${t.id}" ${j.assigned_team_id === t.id ? "selected" : ""}>${t.name}</option>`
       ).join("");
@@ -936,7 +1004,8 @@
           <div class="job-meta">
             ${j.address} • ${j.zone} • <strong>${j.job_type}</strong> (${j.duration_minutes}m)
           </div>
-          <div>${vBadge}${eqBadge}${winBadge}${pBadge}</div>
+          ${siteBits ? `<div class="job-meta" style="color:var(--text);">${siteBits}</div>` : ""}
+          <div>${vBadge}${eqBadge}${winBadge}${recBadge}${pBadge}</div>
           <div class="job-actions">
             <select onchange="updateJob(${j.id}, {team_id: parseInt(this.value, 10)})">
               <option value="0" ${!j.assigned_team_id ? "selected" : ""}>Unassigned</option>
@@ -1020,7 +1089,11 @@
       }).join("");
 
       // Crews & Vehicles Tab
-      const zones = ["Central", "Oakwood", "Riverside", "Maple Grove", "Downtown"];
+      const zones = boardData.zones && boardData.zones.length ? boardData.zones : ["Central"];
+      const zListEl = document.getElementById("zones-list");
+      if (zListEl) {
+        zListEl.innerHTML = zones.map(z => `<span class="worker-tag" style="cursor:default;">📍 ${z}</span>`).join("");
+      }
       document.getElementById("crews-manage-grid").innerHTML = boardData.teams.map(t => `
         <div class="team-card">
           <div class="team-header">
@@ -1072,16 +1145,46 @@
 
     // --- Setup Wizard & Quick Add Helpers ---
     let setupInitialized = false;
+    let setupZones = [];
     function initSetupWizard() {
       if (setupInitialized) return;
       setupInitialized = true;
+      setupZones = ["Central (Yard)"];
+      renderSetupZones();
       addSetupVehicle("Truck 1", "truck", 5, "mower_trailer");
       addSetupVehicle("Van 1", "van", 5, "hand_tools");
-      addSetupTeam("Team 1", "Central", 0);
-      addSetupTeam("Team 2", "Central", 1);
+      addSetupTeam("Team 1", setupZones[0], 0);
+      addSetupTeam("Team 2", setupZones[0], 1);
       addSetupWorker("", "mowing,hedging", true, 0);
       addSetupWorker("", "mowing,hedging", false, 0);
       addSetupWorker("", "planting,pruning", true, 1);
+    }
+
+    function renderSetupZones() {
+      const wrap = document.getElementById("setup-zones");
+      wrap.innerHTML = setupZones.map((z, i) => `
+        <span class="worker-tag" style="cursor:default;">
+          📍 ${z} ${setupZones.length > 1 ? `<span style="cursor:pointer;margin-left:4px;color:var(--red);" onclick="removeSetupZone(${i})">✕</span>` : ""}
+        </span>
+      `).join("");
+      document.querySelectorAll("#setup-teams .st-zone").forEach(sel => {
+        const cur = sel.value || setupZones[0];
+        sel.innerHTML = setupZones.map(z => `<option value="${z}" ${z === cur ? "selected" : ""}>Start: ${z}</option>`).join("");
+      });
+    }
+
+    function addSetupZoneFromInput() {
+      const inp = document.getElementById("setup-zone-input");
+      const val = inp.value.trim();
+      if (!val) return;
+      if (!setupZones.includes(val)) setupZones.push(val);
+      inp.value = "";
+      renderSetupZones();
+    }
+
+    function removeSetupZone(idx) {
+      setupZones.splice(idx, 1);
+      renderSetupZones();
     }
 
     function addSetupVehicle(name = "", type = "truck", cap = 5, equip = "mower_trailer") {
@@ -1109,7 +1212,7 @@
       row.innerHTML = `
         <input class="st-name" placeholder="Team name (e.g. Team 1)" value="${name}" style="flex:1;min-width:150px;padding:7px;border:1px solid var(--border);border-radius:7px;" oninput="refreshSetupWorkerDropdowns()" />
         <select class="st-zone" style="padding:7px;border:1px solid var(--border);border-radius:7px;">
-          ${["Central", "Oakwood", "Riverside", "Maple Grove", "Downtown"].map(z => `<option value="${z}" ${zone === z ? "selected" : ""}>Start: ${z}</option>`).join("")}
+          ${setupZones.map(z => `<option value="${z}" ${zone === z ? "selected" : ""}>Start: ${z}</option>`).join("")}
         </select>
         <select class="st-veh" data-init="${vehIdx}" style="padding:7px;border:1px solid var(--border);border-radius:7px;"></select>
         <button class="small danger" onclick="this.parentElement.remove(); refreshSetupWorkerDropdowns();">✕</button>
@@ -1173,8 +1276,17 @@
 
       await api("/api/setup", {
         method: "POST",
-        body: JSON.stringify({ vehicles, teams, workers }),
+        body: JSON.stringify({ zones: setupZones, vehicles, teams, workers }),
       });
+      await loadBoard();
+    }
+
+    async function quickAddZone() {
+      const inp = document.getElementById("new-zone-name");
+      const name = inp.value.trim();
+      if (!name) return;
+      await api("/api/zones", { method: "POST", body: JSON.stringify({ name }) });
+      inp.value = "";
       await loadBoard();
     }
 
