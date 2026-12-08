@@ -507,6 +507,7 @@
           <input id="ai-input" type="text" placeholder="Tell the AI what changed (e.g. 'Carlos is sick', 'Team Alpha is 45m late', 'Truck 3 broke down')..." onkeydown="if(event.key==='Enter') sendAI()" />
           <button id="ai-submit-btn" class="primary" onclick="sendAI()">Update Schedule</button>
           <button id="opt-btn" onclick="rebalanceAll()" title="Re-optimize all jobs">⚡ Optimize</button>
+          <button onclick="clearTodayJobs()" title="Clear all jobs for this date only">🧹 Clear Day</button>
         </div>
         <div class="quick-chips">
           <span>Examples:</span>
@@ -737,6 +738,36 @@
         <button onclick="closeAddJob()">Cancel</button>
         <button onclick="submitAddJob(true)">Save &amp; Add Another</button>
         <button class="primary" onclick="submitAddJob(false)">Add &amp; Auto-Schedule</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Edit Job Modal -->
+  <div id="edit-job-modal" class="modal-backdrop">
+    <div class="modal">
+      <h3>✏️ Edit Job</h3>
+      <input id="ej-id" type="hidden" />
+      <div class="form-grid">
+        <label class="full">Street Address <input id="ej-address" /></label>
+        <label>Zone / Area <select id="ej-zone"></select></label>
+        <label>Job Type <input id="ej-type" /></label>
+        <label>Duration (min) <input id="ej-dur" type="number" min="15" step="15" /></label>
+        <label>Workers Needed <input id="ej-workers" type="number" min="1" max="10" /></label>
+        <label>Building Type <input id="ej-building" placeholder="Residential, Commercial..." /></label>
+        <label>Client Home?
+          <select id="ej-present">
+            <option value="">Unknown / Either</option>
+            <option value="Home">Home</option>
+            <option value="Not Home">Not Home</option>
+            <option value="Call on Arrival">Call on Arrival</option>
+          </select>
+        </label>
+        <label class="full">Gate Code / Key / Access <input id="ej-access" /></label>
+        <label class="full">Extra Notes <input id="ej-notes" /></label>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+        <button onclick="document.getElementById('edit-job-modal').style.display='none'">Cancel</button>
+        <button class="primary" onclick="saveEditedJob()">Save Changes</button>
       </div>
     </div>
   </div>
@@ -1006,6 +1037,72 @@
       if (!confirm("Delete this job?")) return;
       await api(`/api/jobs/${jobId}?target_date=${currentDate()}`, { method: "DELETE" });
       await loadBoard();
+    }
+
+    async function clearTodayJobs() {
+      if (!confirm(`Clear all scheduled jobs for ${currentDate()}? (Your clients, workers, and vehicles will stay.)`)) return;
+      const res = await api(`/api/jobs/clear-day?target_date=${currentDate()}`, { method: "POST" });
+      showAIResponse("🧹 " + res.summary);
+      await loadBoard();
+    }
+
+    async function toggleTeamActive(teamId, active) {
+      const res = await api(`/api/teams/${teamId}/active`, {
+        method: "POST",
+        body: JSON.stringify({ active }),
+      });
+      showAIResponse(res.summary);
+      await loadBoard();
+    }
+
+    async function toggleWorkerDriver(workerId, canDrive) {
+      await api(`/api/workers/${workerId}/status`, {
+        method: "POST",
+        body: JSON.stringify({ can_drive: canDrive, target_date: currentDate() }),
+      });
+      await loadBoard();
+    }
+
+    async function editWorkerSkills(workerId, currentSkills) {
+      const val = prompt("Edit worker skills (comma-separated):", currentSkills || "mowing,hedging");
+      if (val === null) return;
+      await api(`/api/workers/${workerId}/status`, {
+        method: "POST",
+        body: JSON.stringify({ skills: val, target_date: currentDate() }),
+      });
+      await loadBoard();
+    }
+
+    function openEditJobModal(j) {
+      document.getElementById("ej-id").value = j.id;
+      document.getElementById("ej-address").value = j.address || "";
+      const zSel = document.getElementById("ej-zone");
+      const zones = (boardData && boardData.zones) ? boardData.zones : ["Central"];
+      zSel.innerHTML = zones.map(z => `<option value="${z}" ${j.zone === z ? "selected" : ""}>${z}</option>`).join("");
+      document.getElementById("ej-type").value = j.job_type || "mowing";
+      document.getElementById("ej-dur").value = j.duration_minutes || 60;
+      document.getElementById("ej-workers").value = j.required_workers || 3;
+      document.getElementById("ej-building").value = j.building_type || "";
+      document.getElementById("ej-present").value = j.client_present || "";
+      document.getElementById("ej-access").value = j.access_code || "";
+      document.getElementById("ej-notes").value = j.notes || "";
+      document.getElementById("edit-job-modal").style.display = "flex";
+    }
+
+    async function saveEditedJob() {
+      const id = document.getElementById("ej-id").value;
+      await updateJob(id, {
+        address: document.getElementById("ej-address").value.trim(),
+        zone: document.getElementById("ej-zone").value,
+        job_type: document.getElementById("ej-type").value.trim() || "mowing",
+        duration_minutes: parseInt(document.getElementById("ej-dur").value, 10) || 60,
+        required_workers: parseInt(document.getElementById("ej-workers").value, 10) || 3,
+        building_type: document.getElementById("ej-building").value.trim(),
+        client_present: document.getElementById("ej-present").value,
+        access_code: document.getElementById("ej-access").value.trim(),
+        notes: document.getElementById("ej-notes").value.trim(),
+      });
+      document.getElementById("edit-job-modal").style.display = "none";
     }
 
     async function editJobDuration(jobId, currentDur) {
@@ -1409,7 +1506,7 @@
               ${teamOptions}
             </select>
             <div style="display:flex;gap:4px;">
-              <button class="small" title="Change duration" onclick="editJobDuration(${j.id}, ${j.duration_minutes})">⏱️</button>
+              <button class="small" title="Edit job details" onclick='openEditJobModal(${JSON.stringify(j)})'>✏️</button>
               ${j.status !== "completed"
                 ? `<button class="small" onclick="updateJob(${j.id}, {status:'completed'})">✓ Done</button>`
                 : `<button class="small" onclick="updateJob(${j.id}, {status:'scheduled'})">Reopen</button>`}
@@ -1502,13 +1599,16 @@
         document.getElementById("cfg-break").value = String(boardData.settings.break_buffer);
       }
 
-      document.getElementById("crews-manage-grid").innerHTML = activeTeams.map(t => `
-        <div class="team-card">
+      document.getElementById("crews-manage-grid").innerHTML = boardData.teams.map(t => `
+        <div class="team-card" style="${t.active ? "" : "opacity:0.6;background:#f9fafb;"}">
           <div class="team-header">
             <div style="flex:1;">
-              <div style="display:flex;justify-content:space-between;align-items:center;">
-                <h2 class="team-title">${t.name}</h2>
-                <button class="small danger" title="Delete team" onclick='deleteEntity("teams", ${t.id}, ${JSON.stringify(t.name)})'>✕</button>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <h2 class="team-title">${t.name} ${t.active ? "" : "<small style='color:var(--muted);'>(Paused)</small>"}</h2>
+                <div style="display:flex;gap:4px;">
+                  <button class="small" onclick="toggleTeamActive(${t.id}, ${!t.active})">${t.active ? "Pause" : "Activate"}</button>
+                  <button class="small danger" title="Delete team" onclick='deleteEntity("teams", ${t.id}, ${JSON.stringify(t.name)})'>✕</button>
+                </div>
               </div>
               <div class="team-sub" style="display:flex;flex-direction:column;gap:4px;margin-top:4px;">
                 <span>Morning Start:
@@ -1532,9 +1632,11 @@
                   ${w.can_drive ? "🚗 " : ""}${w.name}${w.availability ? ` <small>(⏰ ${w.availability})</small>` : ""}
                 </span>
                 <div style="display:flex;gap:4px;align-items:center;">
+                  <button class="small" title="Toggle Driver" onclick="toggleWorkerDriver(${w.id}, ${!w.can_drive})" style="${w.can_drive ? "background:#dbeafe;border-color:#93c5fd;" : "opacity:0.55;"}">🚗</button>
+                  <button class="small" title="Edit Skills: ${w.skills}" onclick='editWorkerSkills(${w.id}, ${JSON.stringify(w.skills)})'>🏷️</button>
                   <select style="font-size:0.74rem;padding:2px 4px;border-radius:5px;border:1px solid var(--border);" onchange="moveWorkerTeam(${w.id}, this.value)">
                     <option value="0">Floater</option>
-                    ${activeTeams.map(ot => `<option value="${ot.id}" ${w.team_id === ot.id ? "selected" : ""}>${ot.name}</option>`).join("")}
+                    ${boardData.teams.map(ot => `<option value="${ot.id}" ${w.team_id === ot.id ? "selected" : ""}>${ot.name}</option>`).join("")}
                   </select>
                   <button class="small danger" title="Delete worker" onclick='deleteEntity("workers", ${w.id}, ${JSON.stringify(w.name)})'>✕</button>
                 </div>

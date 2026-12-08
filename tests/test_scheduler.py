@@ -596,3 +596,52 @@ def test_delete_endpoints_for_team_worker_vehicle_client(tmp_path):
         assert client.delete(f"/api/vehicles/{veh_id}").status_code == 200
     finally:
         app.dependency_overrides.clear()
+
+
+def test_team_toggle_edit_job_worker_and_clear_day(tmp_path):
+    from app.database import get_db
+    from app.main import app
+
+    db_file = tmp_path / "polish.db"
+    eng = create_engine(f"sqlite:///{db_file}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=eng)
+    TestSession = sessionmaker(bind=eng)
+
+    def override_get_db():
+        s = TestSession()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        s = TestSession()
+        seed_demo_data(s, target_date="2026-12-07")
+        s.close()
+
+        client = TestClient(app)
+        board = client.get("/api/board?target_date=2026-12-07").json()
+        tid = board["teams"][0]["id"]
+        wid = board["teams"][0]["workers"][0]["id"]
+        jid = board["jobs"][0]["id"]
+
+        # Toggle team inactive/active
+        assert client.post(f"/api/teams/{tid}/active", json={"active": False}).status_code == 200
+        assert client.post(f"/api/teams/{tid}/active", json={"active": True}).status_code == 200
+
+        # Edit worker skills & driver
+        assert client.post(f"/api/workers/{wid}/status", json={"can_drive": False, "skills": "tree_work"}).status_code == 200
+
+        # Edit job gate code & notes
+        assert client.post(f"/api/jobs/{jid}/update", json={"access_code": "Gate #777", "notes": "Updated note"}).status_code == 200
+
+        # Clear day keeps teams & workers intact
+        clr = client.post("/api/jobs/clear-day?target_date=2026-12-07")
+        assert clr.status_code == 200
+        assert clr.json()["cleared"] == 12
+        b2 = client.get("/api/board?target_date=2026-12-07").json()
+        assert len(b2["jobs"]) == 0
+        assert len(b2["teams"]) == 4
+    finally:
+        app.dependency_overrides.clear()

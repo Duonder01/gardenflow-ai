@@ -99,6 +99,8 @@ class VehicleStatusIn(BaseModel):
 class WorkerStatusIn(BaseModel):
     status: Optional[str] = None
     team_id: Optional[int] = None
+    can_drive: Optional[bool] = None
+    skills: Optional[str] = None
     target_date: Optional[str] = None
 
 
@@ -130,8 +132,18 @@ class JobReassignIn(BaseModel):
     required_workers: Optional[int] = None
     required_vehicle_type: Optional[str] = None
     priority: Optional[str] = None
+    address: Optional[str] = None
+    zone: Optional[str] = None
+    job_type: Optional[str] = None
+    access_code: Optional[str] = None
+    building_type: Optional[str] = None
+    client_present: Optional[str] = None
     notes: Optional[str] = None
     target_date: Optional[str] = None
+
+
+class TeamActiveIn(BaseModel):
+    active: bool
 
 
 class ScheduleSettingsIn(BaseModel):
@@ -574,6 +586,12 @@ def update_worker_status(worker_id: int, body: WorkerStatusIn, db: Session = Dep
     if body.team_id is not None:
         worker.team_id = body.team_id if body.team_id > 0 else None
         changes.append(f"team_id={worker.team_id}")
+    if body.can_drive is not None:
+        worker.can_drive = body.can_drive
+        changes.append(f"can_drive={worker.can_drive}")
+    if body.skills is not None:
+        worker.skills = body.skills.strip() or "mowing"
+        changes.append("skills updated")
 
     db.add(EventLog(event_type="worker", description=f"Updated {worker.name} ({', '.join(changes)}).", details=snap))
     db.commit()
@@ -587,6 +605,17 @@ def update_team_delay(team_id: int, body: DelayIn, db: Session = Depends(get_db)
         return handle_team_delay(db, team_id, body.delay_minutes, d)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.post("/api/teams/{team_id}/active", dependencies=[Depends(require_auth)])
+def set_team_active(team_id: int, body: TeamActiveIn, db: Session = Depends(get_db)):
+    t = db.query(Team).filter(Team.id == team_id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Team not found")
+    t.active = body.active
+    db.add(EventLog(event_type="team", description=f"{'Activated' if body.active else 'Paused'} {t.name}."))
+    db.commit()
+    return {"ok": True, "summary": f"{'Activated' if body.active else 'Paused'} {t.name}."}
 
 
 @app.post("/api/teams/auto-form", dependencies=[Depends(require_auth)])
@@ -904,9 +933,13 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
         seen_hashes.add(digest)
         return False
 
-    # Pre-load existing Zones and Clients into memory to avoid thousands of slow DB round-trips
+    # Pre-load existing Zones, Clients, and Job keys to avoid duplicates & slow DB round-trips
     existing_zones = {z.name.strip().lower(): z for z in db.query(Zone).all()}
     existing_clients = {c.name.strip().lower(): c for c in db.query(Client).all()}
+    existing_job_keys = {
+        (j.client_name.strip().lower(), j.scheduled_date, (j.job_type or "").strip().lower())
+        for j in db.query(Job).all()
+    }
 
     def ensure_zone(zname: str) -> str:
         zn = ((zname or "").strip() or "Central")[:80]
@@ -1026,6 +1059,10 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
             vtype = "truck" if jtype in ("mowing", "tree_work", "cleanup") else "any"
 
             fast_upsert_client(cname, addr or "TBD", zname, "", "", jtype, dur, vtype, notes)
+            j_key = (cname.strip().lower(), j_date, jtype.strip().lower())
+            if j_key in existing_job_keys:
+                continue
+            existing_job_keys.add(j_key)
             db.add(
                 Job(
                     client_name=cname[:120],
@@ -1087,12 +1124,35 @@ def update_job(job_id: int, body: JobReassignIn, db: Session = Depends(get_db)):
         job.required_vehicle_type = body.required_vehicle_type
     if body.priority is not None:
         job.priority = body.priority
+    if body.address is not None:
+        job.address = body.address
+    if body.zone is not None:
+        job.zone = body.zone
+    if body.job_type is not None:
+        job.job_type = body.job_type
+    if body.access_code is not None:
+        job.access_code = body.access_code
+    if body.building_type is not None:
+        job.building_type = body.building_type
+    if body.client_present is not None:
+        job.client_present = body.client_present
     if body.notes is not None:
         job.notes = body.notes
 
     db.add(EventLog(event_type="job", description=f"Updated job {job.client_name} (status={job.status}, team_id={job.assigned_team_id}).", details=snap))
     db.commit()
     return {"ok": True, "warnings": get_warnings(db, d)}
+
+
+@app.post("/api/jobs/clear-day", dependencies=[Depends(require_auth)])
+def clear_day_jobs(target_date: Optional[str] = None, db: Session = Depends(get_db)):
+    """Delete all jobs for target_date only (keeps clients, workers, vehicles, and zones intact)."""
+    d = target_date or date.today().isoformat()
+    snap = capture_snapshot(db, d)
+    count = db.query(Job).filter(Job.scheduled_date == d).delete()
+    db.add(EventLog(event_type="clear_day", description=f"Cleared {count} job(s) from {d}.", details=snap))
+    db.commit()
+    return {"ok": True, "cleared": count, "summary": f"Cleared {count} job(s) from {d}."}
 
 
 @app.delete("/api/jobs/{job_id}", dependencies=[Depends(require_auth)])
