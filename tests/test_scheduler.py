@@ -561,3 +561,38 @@ def test_add_team_after_setup_and_ai_location_cleanup(db):
     j = db.query(Job).filter(Job.client_name == "Typo Client").first()
     assert j.address == "142 Oak St"
     assert j.zone == "Central"
+
+
+def test_delete_endpoints_for_team_worker_vehicle_client(tmp_path):
+    from app.database import get_db
+    from app.main import app
+
+    db_file = tmp_path / "del.db"
+    eng = create_engine(f"sqlite:///{db_file}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=eng)
+    TestSession = sessionmaker(bind=eng)
+
+    def override_get_db():
+        s = TestSession()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        s = TestSession()
+        seed_demo_data(s, target_date="2026-12-07")
+        s.close()
+
+        client = TestClient(app)
+        board = client.get("/api/board?target_date=2026-12-07").json()
+        team_id = board["teams"][0]["id"]
+        worker_id = board["teams"][0]["workers"][0]["id"]
+        veh_id = board["vehicles"][0]["id"]
+
+        assert client.delete(f"/api/workers/{worker_id}").status_code == 200
+        assert client.delete(f"/api/teams/{team_id}").status_code == 200
+        assert client.delete(f"/api/vehicles/{veh_id}").status_code == 200
+    finally:
+        app.dependency_overrides.clear()

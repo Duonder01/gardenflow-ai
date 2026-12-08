@@ -1230,6 +1230,62 @@ def add_worker(body: CreateWorkerIn, db: Session = Depends(get_db)):
     return {"ok": True, "id": worker.id}
 
 
+@app.delete("/api/workers/{worker_id}", dependencies=[Depends(require_auth)])
+def delete_worker(worker_id: int, db: Session = Depends(get_db)):
+    w = db.query(Worker).filter(Worker.id == worker_id).first()
+    if not w:
+        raise HTTPException(status_code=404, detail="Worker not found")
+    name = w.name
+    db.delete(w)
+    db.add(EventLog(event_type="worker", description=f"Deleted worker: {name}"))
+    db.commit()
+    return {"ok": True}
+
+
+@app.delete("/api/teams/{team_id}", dependencies=[Depends(require_auth)])
+def delete_team(team_id: int, db: Session = Depends(get_db)):
+    t = db.query(Team).filter(Team.id == team_id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Team not found")
+    name = t.name
+    for w in db.query(Worker).filter(Worker.team_id == team_id).all():
+        w.team_id = None
+    for j in db.query(Job).filter(Job.assigned_team_id == team_id).all():
+        j.assigned_team_id = None
+        if j.status != "completed":
+            j.status = "unassigned"
+    db.delete(t)
+    db.add(EventLog(event_type="team", description=f"Deleted team: {name}"))
+    db.commit()
+    return {"ok": True}
+
+
+@app.delete("/api/vehicles/{vehicle_id}", dependencies=[Depends(require_auth)])
+def delete_vehicle(vehicle_id: int, db: Session = Depends(get_db)):
+    v = db.query(Vehicle).filter(Vehicle.id == vehicle_id).first()
+    if not v:
+        raise HTTPException(status_code=404, detail="Vehicle not found")
+    name = v.name
+    for t in db.query(Team).filter(Team.vehicle_id == vehicle_id).all():
+        t.vehicle_id = None
+    db.delete(v)
+    db.add(EventLog(event_type="fleet", description=f"Deleted vehicle: {name}"))
+    db.commit()
+    return {"ok": True}
+
+
+@app.delete("/api/clients/{client_id}", dependencies=[Depends(require_auth)])
+def delete_client(client_id: int, db: Session = Depends(get_db)):
+    c = db.query(Client).filter(Client.id == client_id).first()
+    if not c:
+        raise HTTPException(status_code=404, detail="Client not found")
+    name = c.name
+    db.delete(c)
+    db.add(EventLog(event_type="client", description=f"Deleted saved client: {name}"))
+    db.commit()
+    return {"ok": True}
+
+
 @app.post("/api/zones", dependencies=[Depends(require_auth)])
 def add_zone(body: ZoneIn, db: Session = Depends(get_db)):
     name = body.name.strip()

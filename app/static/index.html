@@ -1130,16 +1130,19 @@
         return;
       }
       list.innerHTML = filtered.map(c => `
-        <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:6px;background:#f8faf8;cursor:pointer;">
-          <span style="display:flex;align-items:center;gap:8px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:6px;background:#f8faf8;">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;flex:1;">
             <input type="checkbox" class="plan-cb" value="${c.id}" onchange="updatePlanCount()" />
             <span>
               <strong>${c.name}</strong>
               <span style="font-size:0.78rem;color:var(--muted);"> • ${c.zone} • ${c.address}</span>
             </span>
-          </span>
-          <span class="badge">${c.default_job_type || "mowing"} (${c.default_duration || 60}m)</span>
-        </label>
+          </label>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="badge">${c.default_job_type || "mowing"} (${c.default_duration || 60}m)</span>
+            <button class="small danger" title="Delete saved client" onclick='deleteSavedClient(${c.id}, ${JSON.stringify(c.name)})'>✕</button>
+          </div>
+        </div>
       `).join("");
       updatePlanCount();
     }
@@ -1502,8 +1505,11 @@
       document.getElementById("crews-manage-grid").innerHTML = activeTeams.map(t => `
         <div class="team-card">
           <div class="team-header">
-            <div>
-              <h2 class="team-title">${t.name}</h2>
+            <div style="flex:1;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <h2 class="team-title">${t.name}</h2>
+                <button class="small danger" title="Delete team" onclick='deleteEntity("teams", ${t.id}, ${JSON.stringify(t.name)})'>✕</button>
+              </div>
               <div class="team-sub" style="display:flex;flex-direction:column;gap:4px;margin-top:4px;">
                 <span>Morning Start:
                   <select style="font-size:0.78rem;padding:2px 6px;border-radius:6px;border:1px solid var(--border);" onchange="setStartLocation(${t.id}, this.value)">
@@ -1525,10 +1531,13 @@
                 <span class="worker-tag ${w.status === "sick" ? "sick" : ""}" title="Skills: ${w.skills} — Click to toggle Sick/Active" onclick='toggleWorker(${JSON.stringify(w)})'>
                   ${w.can_drive ? "🚗 " : ""}${w.name}${w.availability ? ` <small>(⏰ ${w.availability})</small>` : ""}
                 </span>
-                <select style="font-size:0.74rem;padding:2px 4px;border-radius:5px;border:1px solid var(--border);" onchange="moveWorkerTeam(${w.id}, this.value)">
-                  <option value="0">Floater</option>
-                  ${activeTeams.map(ot => `<option value="${ot.id}" ${w.team_id === ot.id ? "selected" : ""}>${ot.name}</option>`).join("")}
-                </select>
+                <div style="display:flex;gap:4px;align-items:center;">
+                  <select style="font-size:0.74rem;padding:2px 4px;border-radius:5px;border:1px solid var(--border);" onchange="moveWorkerTeam(${w.id}, this.value)">
+                    <option value="0">Floater</option>
+                    ${activeTeams.map(ot => `<option value="${ot.id}" ${w.team_id === ot.id ? "selected" : ""}>${ot.name}</option>`).join("")}
+                  </select>
+                  <button class="small danger" title="Delete worker" onclick='deleteEntity("workers", ${w.id}, ${JSON.stringify(w.name)})'>✕</button>
+                </div>
               </div>
             `).join("")}
           </div>
@@ -1542,12 +1551,19 @@
       document.getElementById("fleet-list").innerHTML = boardData.vehicles.map(v => `
         <div class="vehicle-pill ${v.status !== "available" ? "broken" : ""}">
           <span>${v.vehicle_type === "truck" ? "🚚" : "🚐"} <strong>${v.name}</strong> (${v.capacity} seats) — ${v.team_name} • <em>${v.status}</em></span>
-          <button class="small" onclick="toggleVehicle(${v.id}, '${v.status}')">${v.status === "available" ? "Mark Down" : "Set Available"}</button>
+          <div style="display:flex;gap:6px;">
+            <button class="small" onclick="toggleVehicle(${v.id}, '${v.status}')">${v.status === "available" ? "Mark Down" : "Set Available"}</button>
+            <button class="small danger" title="Delete vehicle" onclick='deleteEntity("vehicles", ${v.id}, ${JSON.stringify(v.name)})'>✕</button>
+          </div>
         </div>
       `).join("");
 
       document.getElementById("floaters-list").innerHTML = boardData.floaters.length
-        ? boardData.floaters.map(w => `<span class="worker-tag ${w.status === "sick" ? "sick" : ""}" onclick='toggleWorker(${JSON.stringify(w)})'>${w.can_drive ? "🚗 " : ""}${w.name}</span>`).join("")
+        ? boardData.floaters.map(w => `
+          <span class="worker-tag ${w.status === "sick" ? "sick" : ""}" onclick='toggleWorker(${JSON.stringify(w)})'>
+            ${w.can_drive ? "🚗 " : ""}${w.name}
+            <span style="margin-left:5px;color:var(--red);" title="Delete worker" onclick='event.stopPropagation(); deleteEntity("workers", ${w.id}, ${JSON.stringify(w.name)})'>✕</span>
+          </span>`).join("")
         : `<span style="font-size:0.82rem;color:var(--muted);">No unassigned floaters right now.</span>`;
 
       document.getElementById("logs-list").innerHTML = boardData.logs.map(l => `
@@ -1707,6 +1723,19 @@
       await api("/api/zones", { method: "POST", body: JSON.stringify({ name }) });
       inp.value = "";
       await loadBoard();
+    }
+
+    async function deleteEntity(kind, id, label) {
+      if (!confirm(`Delete ${label}?`)) return;
+      await api(`/api/${kind}/${id}`, { method: "DELETE" });
+      await loadBoard();
+    }
+
+    async function deleteSavedClient(id, name) {
+      if (!confirm(`Delete saved client ${name}?`)) return;
+      await api(`/api/clients/${id}`, { method: "DELETE" });
+      await loadBoard();
+      renderPlanClients();
     }
 
     async function deleteZone(name) {
