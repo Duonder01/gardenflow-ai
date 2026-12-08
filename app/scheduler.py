@@ -6,12 +6,26 @@ import math
 from datetime import date, timedelta
 import httpx
 from sqlalchemy.orm import Session
-from app.models import EventLog, Job, Team, Vehicle, Worker, Zone
+from app.models import AppSetting, EventLog, Job, Team, Vehicle, Worker, Zone
 
-WORK_START = 8 * 60            # 8:00 AM (480)
-WORK_END = 17 * 60             # 5:00 PM (1020)
-DAILY_BREAK_BUFFER = 30 + 15 + 15  # 60m flex buffer (30m lunch + two 15m breaks, not fixed on timeline)
-EFFECTIVE_WORK_END = WORK_END - DAILY_BREAK_BUFFER  # 4:00 PM (960) so crews have time for breaks
+WORK_START = 8 * 60            # Default 8:00 AM (480)
+WORK_END = 17 * 60             # Default 5:00 PM (1020)
+DAILY_BREAK_BUFFER = 30 + 15 + 15  # Default 60m flex buffer
+EFFECTIVE_WORK_END = WORK_END - DAILY_BREAK_BUFFER  # Default 4:00 PM (960)
+
+
+def get_schedule_settings(db: Session) -> tuple[int, int, int, int]:
+    """Return (work_start, work_end, break_buffer, effective_work_end) from DB AppSetting or defaults."""
+    rows = {
+        r.key: r.value
+        for r in db.query(AppSetting).filter(
+            AppSetting.key.in_(["work_start", "work_end", "break_buffer"])
+        ).all()
+    }
+    ws = int(rows["work_start"]) if rows.get("work_start") else WORK_START
+    we = int(rows["work_end"]) if rows.get("work_end") else WORK_END
+    bb = int(rows["break_buffer"]) if rows.get("break_buffer") else DAILY_BREAK_BUFFER
+    return ws, we, bb, max(ws + 60, we - bb)
 TRAVEL_SAME_ZONE = 12          # minutes
 TRAVEL_DIFF_ZONE = 25          # fallback minutes for unknown zones
 
@@ -344,7 +358,8 @@ def _cascade_team_times(db: Session, team: Team, target_date: str, optimize_rout
     if optimize_route:
         jobs = _order_team_jobs_by_route(db, team, jobs)
 
-    cursor = WORK_START + (team.delay_minutes or 0)
+    work_start, _, _, _ = get_schedule_settings(db)
+    cursor = work_start + (team.delay_minutes or 0)
     last_zone = team.home_zone
     last_coords = _zone_coords(db, team.home_zone)
 
@@ -361,7 +376,7 @@ def _cascade_team_times(db: Session, team: Team, target_date: str, optimize_rout
             travel = 0
         else:
             travel = travel_minutes(last_zone, job.zone, last_coords, j_coords)
-        start = max(cursor + travel, WORK_START + (team.delay_minutes or 0))
+        start = max(cursor + travel, work_start + (team.delay_minutes or 0))
         if job.window_start is not None:
             start = max(start, job.window_start)
         job.start_minute = start
@@ -379,6 +394,7 @@ def _cascade_team_times(db: Session, team: Team, target_date: str, optimize_rout
 def get_warnings(db: Session, target_date: str) -> list[dict]:
     """Return actionable alerts for missing drivers, seat capacity, vehicle issues, windows, overtime, and unassigned jobs."""
     warnings: list[dict] = []
+    work_start, work_end, break_buf, eff_end = get_schedule_settings(db)
     teams = db.query(Team).filter(Team.active.is_(True)).all()
 
     for team in teams:
@@ -422,20 +438,20 @@ def get_warnings(db: Session, target_date: str) -> list[dict]:
         ]
         if team_jobs:
             last_job = max(team_jobs, key=lambda j: (j.start_minute or 0) + j.duration_minutes)
-            end_min = (last_job.start_minute or WORK_START) + last_job.duration_minutes
-            if end_min > WORK_END:
-                over = end_min - WORK_END
+            end_min = (last_job.start_minute or work_start) + last_job.duration_minutes
+            if end_min > work_end:
+                over = end_min - work_end
                 warnings.append({
                     "level": "warning",
                     "team_id": team.id,
-                    "message": f"{team.name} is projected to finish at {fmt_time(end_min)} (+{over}m past 5:00 PM, no room for 60m lunch/breaks).",
+                    "message": f"{team.name} is projected to finish at {fmt_time(end_min)} (+{over}m past {fmt_time(work_end)}, no room for {break_buf}m lunch/breaks).",
                 })
-            elif end_min > EFFECTIVE_WORK_END:
-                left = WORK_END - end_min
+            elif end_min > eff_end:
+                left = work_end - end_min
                 warnings.append({
                     "level": "warning",
                     "team_id": team.id,
-                    "message": f"{team.name} finishes jobs at {fmt_time(end_min)} — only {left}m left before 5:00 PM (needs {DAILY_BREAK_BUFFER}m for 30m lunch + two 15m breaks).",
+                    "message": f"{team.name} finishes jobs at {fmt_time(end_min)} — only {left}m left before {fmt_time(work_end)} (needs {break_buf}m for 30m lunch + two 15m breaks).",
                 })
 
     jobs = db.query(Job).filter(Job.scheduled_date == target_date).all()
@@ -515,10 +531,11 @@ def rebalance_schedule(db: Session, target_date: str, reason: str = "Manual reba
         )
     )
 
+    work_start, _, _, eff_end = get_schedule_settings(db)
     for job in unassigned_jobs:
         best_team: Team | None = None
         best_score = float("inf")
-        best_start = WORK_START
+        best_start = work_start
 
         for team in teams:
             ok, _ = can_team_do_job(team, job)
@@ -526,17 +543,17 @@ def rebalance_schedule(db: Session, target_date: str, reason: str = "Manual reba
                 continue
 
             last_zone = team_last_zone.get(team.id, team.home_zone)
-            has_existing = team_cursor[team.id] > WORK_START + (team.delay_minutes or 0)
+            has_existing = team_cursor[team.id] > work_start + (team.delay_minutes or 0)
             if not has_existing and (job.zone or "").lower() == (last_zone or "").lower():
                 travel = 0
             else:
                 travel = travel_minutes(last_zone, job.zone)
-            cand_start = max(team_cursor[team.id] + travel, WORK_START + (team.delay_minutes or 0))
+            cand_start = max(team_cursor[team.id] + travel, work_start + (team.delay_minutes or 0))
             if job.window_start is not None:
                 cand_start = max(cand_start, job.window_start)
             cand_end = cand_start + job.duration_minutes
 
-            overtime_penalty = max(0, cand_end - EFFECTIVE_WORK_END) * 10
+            overtime_penalty = max(0, cand_end - eff_end) * 10
             window_penalty = max(0, cand_end - job.window_end) * 15 if job.window_end is not None else 0
             zone_penalty = 0 if job.zone == last_zone or job.zone == team.home_zone else 45
             score = cand_end + overtime_penalty + window_penalty + zone_penalty
@@ -638,9 +655,10 @@ def handle_team_delay(db: Session, team_id: int, delay_minutes: int, target_date
         .order_by(Job.start_minute.asc())
         .all()
     )
+    _, _, _, eff_end = get_schedule_settings(db)
     overflow_jobs = [
         j for j in team_jobs
-        if j.start_minute is not None and (j.start_minute + j.duration_minutes) > EFFECTIVE_WORK_END
+        if j.start_minute is not None and (j.start_minute + j.duration_minutes) > eff_end
     ]
 
     if overflow_jobs:
@@ -648,7 +666,7 @@ def handle_team_delay(db: Session, team_id: int, delay_minutes: int, target_date
             oj.assigned_team_id = None
             oj.status = "unassigned"
             oj.start_minute = None
-            actions.append(f"{oj.client_name} pushed past 4:00 PM (no room for breaks before 5:00 PM) — checking other teams.")
+            actions.append(f"{oj.client_name} pushed past {fmt_time(eff_end)} (no room for breaks) — checking other teams.")
         db.flush()
         rebal = rebalance_schedule(db, target_date, reason=f"Delay overflow ({team.name} +{delay_minutes}m)", snap=snap)
         actions.extend(rebal["moved"])

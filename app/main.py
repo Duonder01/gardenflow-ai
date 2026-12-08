@@ -25,6 +25,7 @@ from app.scheduler import (
     create_job_with_recurrence,
     fmt_time,
     geocode_place,
+    get_schedule_settings,
     get_team_packing_list,
     get_warnings,
     handle_rain_out,
@@ -125,6 +126,23 @@ class JobCreateIn(BaseModel):
 class JobReassignIn(BaseModel):
     team_id: Optional[int] = None
     status: Optional[str] = None
+    duration_minutes: Optional[int] = None
+    required_workers: Optional[int] = None
+    required_vehicle_type: Optional[str] = None
+    priority: Optional[str] = None
+    notes: Optional[str] = None
+    target_date: Optional[str] = None
+
+
+class ScheduleSettingsIn(BaseModel):
+    work_start: int
+    work_end: int
+    break_buffer: int
+    target_date: Optional[str] = None
+
+
+class TeamVehicleIn(BaseModel):
+    vehicle_id: Optional[int] = None
     target_date: Optional[str] = None
 
 
@@ -297,10 +315,12 @@ def get_board(target_date: Optional[str] = None, db: Session = Depends(get_db)):
     if not all_zones:
         all_zones = ["Central"]
 
+    ws, we, bb, _ = get_schedule_settings(db)
     return {
         "date": d,
         "needs_setup": len(teams) == 0 and len(workers) == 0 and len(vehicles) == 0,
         "can_undo": can_undo,
+        "settings": {"work_start": ws, "work_end": we, "break_buffer": bb},
         "zones": all_zones,
         "warnings": get_warnings(db, d),
         "teams": [
@@ -517,6 +537,36 @@ def api_auto_form_teams(target_date: Optional[str] = None, db: Session = Depends
     return auto_form_daily_teams(db, d)
 
 
+@app.post("/api/teams/{team_id}/vehicle", dependencies=[Depends(require_auth)])
+def assign_team_vehicle(team_id: int, body: TeamVehicleIn, db: Session = Depends(get_db)):
+    d = body.target_date or date.today().isoformat()
+    snap = capture_snapshot(db)
+    team = db.query(Team).filter(Team.id == team_id).first()
+    if not team:
+        raise HTTPException(status_code=404, detail="Team not found")
+    if body.vehicle_id:
+        for other in db.query(Team).filter(Team.vehicle_id == body.vehicle_id).all():
+            other.vehicle_id = None
+    team.vehicle_id = body.vehicle_id if body.vehicle_id and body.vehicle_id > 0 else None
+    db.flush()
+    res = rebalance_schedule(db, d, reason=f"Changed vehicle for {team.name}", snap=snap)
+    return {"summary": f"Updated vehicle for {team.name}. {res['summary']}", "warnings": res["warnings"]}
+
+
+@app.post("/api/settings", dependencies=[Depends(require_auth)])
+def update_schedule_settings(body: ScheduleSettingsIn, db: Session = Depends(get_db)):
+    d = body.target_date or date.today().isoformat()
+    for k, val in [("work_start", body.work_start), ("work_end", body.work_end), ("break_buffer", body.break_buffer)]:
+        row = db.query(AppSetting).filter(AppSetting.key == k).first()
+        if row:
+            row.value = str(val)
+        else:
+            db.add(AppSetting(key=k, value=str(val)))
+    db.commit()
+    res = rebalance_schedule(db, d, reason="Updated workday hours / break buffer")
+    return {"summary": f"Saved workday hours ({fmt_time(body.work_start)}–{fmt_time(body.work_end)}, {body.break_buffer}m break buffer).", **res}
+
+
 @app.post("/api/teams/{team_id}/start-location", dependencies=[Depends(require_auth)])
 def update_team_start_location(team_id: int, body: StartLocationIn, db: Session = Depends(get_db)):
     d = body.target_date or date.today().isoformat()
@@ -591,8 +641,32 @@ def update_job(job_id: int, body: JobReassignIn, db: Session = Depends(get_db)):
             job.status = "scheduled"
     if body.status is not None:
         job.status = body.status
+    if body.duration_minutes is not None:
+        job.duration_minutes = max(15, body.duration_minutes)
+    if body.required_workers is not None:
+        job.required_workers = max(1, body.required_workers)
+    if body.required_vehicle_type is not None:
+        job.required_vehicle_type = body.required_vehicle_type
+    if body.priority is not None:
+        job.priority = body.priority
+    if body.notes is not None:
+        job.notes = body.notes
 
     db.add(EventLog(event_type="job", description=f"Updated job {job.client_name} (status={job.status}, team_id={job.assigned_team_id}).", details=snap))
+    db.commit()
+    return {"ok": True, "warnings": get_warnings(db, d)}
+
+
+@app.delete("/api/jobs/{job_id}", dependencies=[Depends(require_auth)])
+def delete_job(job_id: int, target_date: Optional[str] = None, db: Session = Depends(get_db)):
+    d = target_date or date.today().isoformat()
+    snap = capture_snapshot(db)
+    job = db.query(Job).filter(Job.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    name = job.client_name
+    db.delete(job)
+    db.add(EventLog(event_type="job", description=f"Deleted job: {name}.", details=snap))
     db.commit()
     return {"ok": True, "warnings": get_warnings(db, d)}
 

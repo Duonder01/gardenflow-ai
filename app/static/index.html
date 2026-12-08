@@ -572,6 +572,33 @@
         </div>
       </div>
 
+      <div class="panel">
+        <h3>⏱️ Workday Hours &amp; Break Buffer</h3>
+        <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:0.84rem;">
+          <label>Start:
+            <select id="cfg-start" style="padding:6px 8px;border:1px solid var(--border);border-radius:7px;">
+              <option value="360">6:00 AM</option>
+              <option value="420">7:00 AM</option>
+              <option value="450">7:30 AM</option>
+              <option value="480">8:00 AM</option>
+              <option value="540">9:00 AM</option>
+            </select>
+          </label>
+          <label>End:
+            <select id="cfg-end" style="padding:6px 8px;border:1px solid var(--border);border-radius:7px;">
+              <option value="960">4:00 PM</option>
+              <option value="1020">5:00 PM</option>
+              <option value="1080">6:00 PM</option>
+              <option value="1140">7:00 PM</option>
+            </select>
+          </label>
+          <label>Break Buffer (min):
+            <input id="cfg-break" type="number" value="60" min="0" max="120" step="15" style="width:70px;padding:6px 8px;border:1px solid var(--border);border-radius:7px;" />
+          </label>
+          <button class="primary small" onclick="saveScheduleSettings()">Save &amp; Re-Optimize</button>
+        </div>
+      </div>
+
       <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
         <button class="danger" onclick="openResetModal()">Reset All</button>
         <button onclick="resetDemo()">↺ Load Sample Demo Data</button>
@@ -836,6 +863,52 @@
       await loadBoard();
     }
 
+    async function setTeamVehicle(teamId, vehicleId) {
+      const res = await api(`/api/teams/${teamId}/vehicle`, {
+        method: "POST",
+        body: JSON.stringify({ vehicle_id: vehicleId ? parseInt(vehicleId, 10) : null, target_date: currentDate() }),
+      });
+      showAIResponse("🚚 " + res.summary);
+      await loadBoard();
+    }
+
+    async function moveWorkerTeam(workerId, teamId) {
+      const res = await api(`/api/workers/${workerId}/status`, {
+        method: "POST",
+        body: JSON.stringify({ team_id: parseInt(teamId, 10), target_date: currentDate() }),
+      });
+      showAIResponse("👤 " + res.summary);
+      await loadBoard();
+    }
+
+    async function saveScheduleSettings() {
+      const res = await api("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({
+          work_start: parseInt(document.getElementById("cfg-start").value, 10),
+          work_end: parseInt(document.getElementById("cfg-end").value, 10),
+          break_buffer: parseInt(document.getElementById("cfg-break").value, 10) || 0,
+          target_date: currentDate(),
+        }),
+      });
+      showAIResponse("⏱️ " + res.summary);
+      await loadBoard();
+    }
+
+    async function deleteJob(jobId) {
+      if (!confirm("Delete this job?")) return;
+      await api(`/api/jobs/${jobId}?target_date=${currentDate()}`, { method: "DELETE" });
+      await loadBoard();
+    }
+
+    async function editJobDuration(jobId, currentDur) {
+      const val = prompt("Enter new duration in minutes:", String(currentDur));
+      if (!val) return;
+      const mins = parseInt(val, 10);
+      if (!mins || mins < 15) return;
+      await updateJob(jobId, { duration_minutes: mins });
+    }
+
     async function setStartLocation(teamId, startZone) {
       const res = await api(`/api/teams/${teamId}/start-location`, {
         method: "POST",
@@ -1027,9 +1100,13 @@
               <option value="0" ${!j.assigned_team_id ? "selected" : ""}>Unassigned</option>
               ${teamOptions}
             </select>
-            ${j.status !== "completed"
-              ? `<button class="small" onclick="updateJob(${j.id}, {status:'completed'})">✓ Done</button>`
-              : `<button class="small" onclick="updateJob(${j.id}, {status:'scheduled'})">Reopen</button>`}
+            <div style="display:flex;gap:4px;">
+              <button class="small" title="Change duration" onclick="editJobDuration(${j.id}, ${j.duration_minutes})">⏱️</button>
+              ${j.status !== "completed"
+                ? `<button class="small" onclick="updateJob(${j.id}, {status:'completed'})">✓ Done</button>`
+                : `<button class="small" onclick="updateJob(${j.id}, {status:'scheduled'})">Reopen</button>`}
+              <button class="small danger" title="Delete job" onclick="deleteJob(${j.id})">✕</button>
+            </div>
           </div>
         </div>
       `;
@@ -1111,23 +1188,43 @@
       if (zListEl) {
         zListEl.innerHTML = zones.map(z => `<span class="worker-tag" style="cursor:default;">📍 ${z}</span>`).join("");
       }
+      if (boardData.settings) {
+        document.getElementById("cfg-start").value = String(boardData.settings.work_start);
+        document.getElementById("cfg-end").value = String(boardData.settings.work_end);
+        document.getElementById("cfg-break").value = String(boardData.settings.break_buffer);
+      }
+
       document.getElementById("crews-manage-grid").innerHTML = activeTeams.map(t => `
         <div class="team-card">
           <div class="team-header">
             <div>
               <h2 class="team-title">${t.name}</h2>
-              <div class="team-sub">Morning Start:
-                <select style="font-size:0.78rem;padding:2px 6px;border-radius:6px;border:1px solid var(--border);" onchange="setStartLocation(${t.id}, this.value)">
-                  ${zones.map(z => `<option value="${z}" ${t.home_zone === z ? "selected" : ""}>${z}</option>`).join("")}
-                </select>
+              <div class="team-sub" style="display:flex;flex-direction:column;gap:4px;margin-top:4px;">
+                <span>Morning Start:
+                  <select style="font-size:0.78rem;padding:2px 6px;border-radius:6px;border:1px solid var(--border);" onchange="setStartLocation(${t.id}, this.value)">
+                    ${zones.map(z => `<option value="${z}" ${t.home_zone === z ? "selected" : ""}>${z}</option>`).join("")}
+                  </select>
+                </span>
+                <span>Vehicle:
+                  <select style="font-size:0.78rem;padding:2px 6px;border-radius:6px;border:1px solid var(--border);" onchange="setTeamVehicle(${t.id}, this.value)">
+                    <option value="">No Vehicle</option>
+                    ${boardData.vehicles.filter(v => v.status === "available").map(v => `<option value="${v.id}" ${t.vehicle && t.vehicle.id === v.id ? "selected" : ""}>${v.name}</option>`).join("")}
+                  </select>
+                </span>
               </div>
             </div>
           </div>
-          <div class="crew-list">
+          <div style="display:flex;flex-direction:column;gap:5px;">
             ${t.workers.map(w => `
-              <span class="worker-tag ${w.status === "sick" ? "sick" : ""}" title="Skills: ${w.skills}" onclick='toggleWorker(${JSON.stringify(w)})'>
-                ${w.can_drive ? "🚗 " : ""}${w.name}
-              </span>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <span class="worker-tag ${w.status === "sick" ? "sick" : ""}" title="Skills: ${w.skills} — Click to toggle Sick/Active" onclick='toggleWorker(${JSON.stringify(w)})'>
+                  ${w.can_drive ? "🚗 " : ""}${w.name}
+                </span>
+                <select style="font-size:0.74rem;padding:2px 4px;border-radius:5px;border:1px solid var(--border);" onchange="moveWorkerTeam(${w.id}, this.value)">
+                  <option value="0">Floater</option>
+                  ${activeTeams.map(ot => `<option value="${ot.id}" ${w.team_id === ot.id ? "selected" : ""}>${ot.name}</option>`).join("")}
+                </select>
+              </div>
             `).join("")}
           </div>
           <div style="font-size:0.78rem;background:#f8faf8;border:1px solid var(--border);border-radius:8px;padding:8px;">
