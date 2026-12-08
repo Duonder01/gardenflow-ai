@@ -20,6 +20,23 @@ class Zone(Base):
     lng = Column(Float, nullable=True)
 
 
+class Client(Base):
+    __tablename__ = "clients"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(120), unique=True, nullable=False)
+    address = Column(String(200), default="")
+    zone = Column(String(80), default="Central")
+    building_type = Column(String(60), default="")
+    access_code = Column(String(120), default="")
+    client_present = Column(String(60), default="")
+    default_job_type = Column(String(60), default="mowing")
+    default_duration = Column(Integer, default=60)
+    default_workers = Column(Integer, default=3)
+    default_vehicle_type = Column(String(20), default="any")
+    notes = Column(Text, default="")
+
+
 class Vehicle(Base):
     __tablename__ = "vehicles"
 

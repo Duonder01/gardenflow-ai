@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from app.ai_dispatch import process_dispatch_command
 from app.database import Base, engine, ensure_schema_migrations, get_db, SessionLocal
 from app.gumroad import verify_gumroad_license
-from app.models import AppSetting, EventLog, Job, Team, Vehicle, Worker, WorkerAvailability, Zone
+from app.models import AppSetting, Client, EventLog, Job, Team, Vehicle, Worker, WorkerAvailability, Zone
 from app.scheduler import (
     auto_form_daily_teams,
     capture_snapshot,
@@ -149,6 +149,11 @@ class TeamVehicleIn(BaseModel):
 class RainOutIn(BaseModel):
     from_date: Optional[str] = None
     to_date: Optional[str] = None
+
+
+class BulkJobsIn(BaseModel):
+    raw_text: str
+    scheduled_date: Optional[str] = None
 
 
 class AuthCheckIn(BaseModel):
@@ -338,6 +343,23 @@ def get_board(target_date: Optional[str] = None, db: Session = Depends(get_db)):
         "can_undo": can_undo,
         "settings": {"work_start": ws, "work_end": we, "break_buffer": bb},
         "zones": all_zones,
+        "clients": [
+            {
+                "id": c.id,
+                "name": c.name,
+                "address": c.address,
+                "zone": c.zone,
+                "building_type": c.building_type,
+                "access_code": c.access_code,
+                "client_present": c.client_present,
+                "default_job_type": c.default_job_type,
+                "default_duration": c.default_duration,
+                "default_workers": c.default_workers,
+                "default_vehicle_type": c.default_vehicle_type,
+                "notes": c.notes,
+            }
+            for c in db.query(Client).order_by(Client.name.asc()).all()
+        ],
         "warnings": get_warnings(db, d),
         "teams": [
             {
@@ -606,6 +628,40 @@ def update_vehicle_status(vehicle_id: int, body: VehicleStatusIn, db: Session = 
         raise HTTPException(status_code=404, detail=str(e))
 
 
+def _upsert_client(db: Session, name: str, address: str, zone: str, btype: str, access: str, present: str, jtype: str, dur: int, workers: int, vtype: str, notes: str) -> None:
+    cname = name.strip()
+    if not cname or cname == "New Client":
+        return
+    c = db.query(Client).filter(Client.name == cname).first()
+    if c:
+        c.address = address or c.address
+        c.zone = zone or c.zone
+        c.building_type = btype or c.building_type
+        c.access_code = access or c.access_code
+        c.client_present = present or c.client_present
+        c.default_job_type = jtype or c.default_job_type
+        c.default_duration = dur or c.default_duration
+        c.default_workers = workers or c.default_workers
+        c.default_vehicle_type = vtype or c.default_vehicle_type
+        c.notes = notes or c.notes
+    else:
+        db.add(
+            Client(
+                name=cname,
+                address=address,
+                zone=zone,
+                building_type=btype,
+                access_code=access,
+                client_present=present,
+                default_job_type=jtype,
+                default_duration=dur,
+                default_workers=workers,
+                default_vehicle_type=vtype,
+                notes=notes,
+            )
+        )
+
+
 @app.post("/api/jobs", dependencies=[Depends(require_auth)])
 def create_job(body: JobCreateIn, db: Session = Depends(get_db)):
     d = body.scheduled_date or date.today().isoformat()
@@ -614,6 +670,11 @@ def create_job(body: JobCreateIn, db: Session = Depends(get_db)):
         z_coords = geocode_place(zname)
         db.add(Zone(name=zname, lat=z_coords[0] if z_coords else None, lng=z_coords[1] if z_coords else None))
         db.flush()
+    _upsert_client(
+        db, body.client_name, body.address, zname, body.building_type, body.access_code,
+        body.client_present, body.job_type, body.duration_minutes, body.required_workers,
+        body.required_vehicle_type, body.notes,
+    )
     j_coords = geocode_place(body.address) or geocode_place(zname)
     return create_job_with_recurrence(
         db,
@@ -640,6 +701,77 @@ def create_job(body: JobCreateIn, db: Session = Depends(get_db)):
             "notes": body.notes,
         },
     )
+
+
+@app.post("/api/jobs/bulk", dependencies=[Depends(require_auth)])
+def bulk_create_jobs(body: BulkJobsIn, db: Session = Depends(get_db)):
+    """
+    Bulk-import jobs from CSV or 1-per-line text:
+    Client | Address | Zone | Job Type | Duration (min) | Vehicle (any/truck/van) | Notes
+    """
+    import csv
+    import io
+    import re
+
+    d = body.scheduled_date or date.today().isoformat()
+    lines = [ln.strip() for ln in body.raw_text.splitlines() if ln.strip()]
+    if not lines:
+        raise HTTPException(status_code=400, detail="Please paste at least one job line.")
+
+    snap = capture_snapshot(db)
+    created_count = 0
+    for idx, line in enumerate(lines):
+        # Skip CSV header row if present
+        if idx == 0 and any(h in line.lower() for h in ("client_name", "client,address", "client|address")):
+            continue
+        if "|" in line:
+            parts = [p.strip() for p in line.split("|")]
+        elif "," in line:
+            parts = [p.strip() for p in next(csv.reader(io.StringIO(line)))]
+        else:
+            parts = [line]
+
+        cname = parts[0] if len(parts) > 0 and parts[0] else f"Client {idx + 1}"
+        addr = parts[1] if len(parts) > 1 and parts[1] else "TBD"
+        zname = parts[2] if len(parts) > 2 and parts[2] else "Central"
+        jtype = parts[3] if len(parts) > 3 and parts[3] else "mowing"
+        dur_raw = parts[4] if len(parts) > 4 else "60"
+        dur_m = re.search(r"\d+", dur_raw)
+        dur = int(dur_m.group(0)) if dur_m else 60
+        vtype = (parts[5].lower() if len(parts) > 5 and parts[5] else "any")
+        if vtype not in ("any", "truck", "van", "truck_trailer", "trailer", "dump_truck"):
+            vtype = "any"
+        notes = parts[6] if len(parts) > 6 else ""
+
+        if zname and not db.query(Zone).filter(Zone.name == zname).first():
+            zc = geocode_place(zname)
+            db.add(Zone(name=zname, lat=zc[0] if zc else None, lng=zc[1] if zc else None))
+            db.flush()
+
+        _upsert_client(db, cname, addr, zname, "", "", "", jtype, dur, 3, vtype, notes)
+        jc = geocode_place(addr) or geocode_place(zname)
+        db.add(
+            Job(
+                client_name=cname,
+                address=addr,
+                zone=zname,
+                lat=jc[0] if jc else None,
+                lng=jc[1] if jc else None,
+                job_type=jtype,
+                duration_minutes=dur,
+                required_workers=3,
+                required_vehicle_type=vtype,
+                required_skill=jtype,
+                scheduled_date=d,
+                status="unassigned",
+                notes=notes,
+            )
+        )
+        created_count += 1
+
+    db.commit()
+    res = rebalance_schedule(db, d, reason=f"Bulk imported {created_count} job(s)", snap=snap)
+    return {"ok": True, "created": created_count, "summary": f"Imported {created_count} job(s). {res['summary']}", "warnings": res["warnings"]}
 
 
 @app.post("/api/jobs/{job_id}/update", dependencies=[Depends(require_auth)])

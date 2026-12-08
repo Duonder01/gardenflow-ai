@@ -428,3 +428,48 @@ def test_future_worker_availability_and_nearby_only_borrowing(db):
     sick_res = handle_sick_call(db, jake.id, "2026-12-07")
     # Should NOT borrow from far-away Team Bravo
     assert "Borrowed nearby worker" not in sick_res["summary"]
+
+
+def test_bulk_csv_import_and_saved_clients(tmp_path):
+    from app.database import get_db
+    from app.main import app
+
+    db_file = tmp_path / "bulk.db"
+    eng = create_engine(f"sqlite:///{db_file}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=eng)
+    TestSession = sessionmaker(bind=eng)
+
+    def override_get_db():
+        s = TestSession()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        s = TestSession()
+        seed_demo_data(s, target_date="2026-12-07")
+        s.close()
+
+        client = TestClient(app)
+        res = client.post(
+            "/api/jobs/bulk",
+            json={
+                "scheduled_date": "2026-12-07",
+                "raw_text": (
+                    "Client,Address,Zone,Type,Minutes,Vehicle,Notes\n"
+                    "Bulk Client A | 10 King St | Oakwood | mowing | 60 | truck | Gate #11\n"
+                    "Bulk Client B, 22 Queen St, Riverside, hedging, 45, any, Side yard"
+                ),
+            },
+        )
+        assert res.status_code == 200
+        assert res.json()["created"] == 2
+
+        board = client.get("/api/board?target_date=2026-12-07").json()
+        client_names = [c["name"] for c in board["clients"]]
+        assert "Bulk Client A" in client_names
+        assert "Bulk Client B" in client_names
+    finally:
+        app.dependency_overrides.clear()

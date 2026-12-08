@@ -440,6 +440,7 @@
       <button id="undo-btn" class="secondary-light" onclick="undoLast()" disabled>↩️ Undo</button>
       <button class="secondary-light" onclick="openRoutesModal()">📋 Routes &amp; Pack</button>
       <button class="secondary-light" onclick="rainOutDay()">🌧️ Rain-Out</button>
+      <button class="secondary-light" onclick="openBulkModal()">📥 Bulk Add / CSV</button>
       <button class="primary" onclick="openAddJob()">+ New Job</button>
       <button id="logout-btn" class="secondary-light" style="display:none;" onclick="logout()">🔒 Log Out</button>
     </div>
@@ -629,6 +630,11 @@
       </div>
 
       <div class="form-grid">
+        <label class="full">Saved Client (Auto-Fill Repeat Customer)
+          <select id="j-saved-client" onchange="fillFromSavedClient(this.value)">
+            <option value="">-- New Client --</option>
+          </select>
+        </label>
         <label class="full">Client Name <input id="j-client" placeholder="e.g. Mrs. Alvarez" /></label>
         <label class="full">Street Address <input id="j-address" placeholder="e.g. 55 River Rd, Apt B" /></label>
         <label>Zone / Area
@@ -718,6 +724,25 @@
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
         <button onclick="closeAddJob()">Cancel</button>
         <button class="primary" onclick="submitAddJob()">Add & Auto-Schedule</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bulk Import / CSV Modal -->
+  <div id="bulk-modal" class="modal-backdrop">
+    <div class="modal">
+      <h3>📥 Bulk Add Jobs / CSV Import</h3>
+      <p style="font-size:0.82rem;color:var(--muted);margin:0 0 10px;">
+        Paste one job per line (or upload a CSV from Excel / Google Sheets / Jobber / LMN):<br/>
+        <code>Client | Address | Area/Zone | Job Type | Minutes | Vehicle | Notes</code>
+      </p>
+      <div style="margin-bottom:8px;">
+        <input type="file" accept=".csv,.txt" onchange="loadBulkFile(this)" style="font-size:0.82rem;" />
+      </div>
+      <textarea id="bulk-text" rows="7" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:8px;font-family:ui-monospace,monospace;font-size:0.8rem;" placeholder="Mrs. Alvarez | 55 River Rd | Thornhill | mowing | 60 | truck | Gate #4412&#10;Oakwood Plaza | 200 Main St | North York | hedging | 90 | any | Commercial&#10;Dr. Lin | 18 Pine Ave | Vaughan | tree_work | 120 | truck |"></textarea>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+        <button onclick="document.getElementById('bulk-modal').style.display='none'">Cancel</button>
+        <button class="primary" onclick="submitBulkJobs()">Import &amp; Auto-Schedule All</button>
       </div>
     </div>
   </div>
@@ -998,12 +1023,66 @@
       location.reload();
     }
 
+    function openBulkModal() {
+      document.getElementById("bulk-modal").style.display = "flex";
+    }
+
+    function loadBulkFile(input) {
+      const file = input.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = e => { document.getElementById("bulk-text").value = e.target.result; };
+      reader.readAsText(file);
+    }
+
+    async function submitBulkJobs() {
+      const raw_text = document.getElementById("bulk-text").value.trim();
+      if (!raw_text) return;
+      const res = await api("/api/jobs/bulk", {
+        method: "POST",
+        body: JSON.stringify({ raw_text, scheduled_date: currentDate() }),
+      });
+      document.getElementById("bulk-modal").style.display = "none";
+      document.getElementById("bulk-text").value = "";
+      showAIResponse("📥 " + res.summary);
+      await loadBoard();
+    }
+
+    function fillFromSavedClient(cid) {
+      if (!cid || !boardData || !boardData.clients) return;
+      const c = boardData.clients.find(x => String(x.id) === String(cid));
+      if (!c) return;
+      document.getElementById("j-client").value = c.name || "";
+      document.getElementById("j-address").value = c.address || "";
+      if (c.zone) document.getElementById("j-zone").value = c.zone;
+      document.getElementById("j-building").value = c.building_type || "";
+      document.getElementById("j-access").value = c.access_code || "";
+      document.getElementById("j-present").value = c.client_present || "";
+      document.getElementById("j-dur").value = c.default_duration || 60;
+      document.getElementById("j-workers").value = c.default_workers || 3;
+      document.getElementById("j-vehicle").value = c.default_vehicle_type || "any";
+      document.getElementById("j-notes").value = c.notes || "";
+      const jt = c.default_job_type || "mowing";
+      const opts = [...document.getElementById("j-type").options].map(o => o.value);
+      if (opts.includes(jt)) {
+        document.getElementById("j-type").value = jt;
+      } else {
+        document.getElementById("j-type").value = "other";
+        document.getElementById("j-type-custom").value = jt;
+      }
+      toggleCustomJobType();
+    }
+
     function openAddJob() {
       const zSel = document.getElementById("j-zone");
       const zones = (boardData && boardData.zones) ? boardData.zones : ["Central"];
       zSel.innerHTML = zones.map(z => `<option value="${z}">${z}</option>`).join("") +
         `<option value="__other__">+ Other (type new zone)...</option>`;
       toggleCustomZone();
+      const cSel = document.getElementById("j-saved-client");
+      const clients = (boardData && boardData.clients) ? boardData.clients : [];
+      cSel.innerHTML = `<option value="">-- New Client --</option>` +
+        clients.map(c => `<option value="${c.id}">${c.name} (${c.zone})</option>`).join("");
       document.getElementById("job-modal").style.display = "flex";
     }
     function closeAddJob() { document.getElementById("job-modal").style.display = "none"; }
