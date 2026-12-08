@@ -131,3 +131,15 @@ class EventLog(Base):
     event_type = Column(String(50), nullable=False)
     description = Column(Text, nullable=False)
     details = Column(Text, default="")  # JSON snapshot for 1-click Undo
+
+
+class Feedback(Base):
+    __tablename__ = "feedbacks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    author = Column(String(120), default="")
+    category = Column(String(40), default="bug")  # "bug", "feature", "schedule"
+    message = Column(Text, nullable=False)
+    status = Column(String(20), default="open")  # "open", "resolved"
+    github_issue_url = Column(String(250), default="")

@@ -444,6 +444,7 @@
       <button class="secondary-light" onclick="openBulkModal()">📥 Bulk / Jobber</button>
       <button class="secondary-light" onclick="openPlanDayModal()">⚡ Plan Day</button>
       <button class="primary" onclick="openAddJob()">+ New Job</button>
+      <button class="secondary-light" onclick="openFeedbackModal()">💬 Feedback</button>
       <button id="logout-btn" class="secondary-light" style="display:none;" onclick="logout()">🔒 Log Out</button>
     </div>
   </header>
@@ -738,6 +739,37 @@
         <button onclick="closeAddJob()">Cancel</button>
         <button onclick="submitAddJob(true)">Save &amp; Add Another</button>
         <button class="primary" onclick="submitAddJob(false)">Add &amp; Auto-Schedule</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Feedback Modal -->
+  <div id="feedback-modal" class="modal-backdrop">
+    <div class="modal" style="max-width:600px;">
+      <h3>💬 Feedback &amp; Bug Reports</h3>
+      <div class="form-grid">
+        <label>Type
+          <select id="fb-cat">
+            <option value="bug">Bug / Something Broken</option>
+            <option value="feature">Feature Request</option>
+            <option value="schedule">Scheduling Issue</option>
+          </select>
+        </label>
+        <label>Your Name / Email (optional) <input id="fb-author" placeholder="e.g. Dad" /></label>
+        <label class="full">What happened or what would you like changed?
+          <textarea id="fb-msg" rows="3" style="padding:8px;border:1px solid var(--border);border-radius:7px;font-family:inherit;" placeholder="Describe the issue or idea..."></textarea>
+        </label>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+        <button onclick="document.getElementById('feedback-modal').style.display='none'">Close</button>
+        <button class="primary" onclick="submitFeedback()">Send Feedback</button>
+      </div>
+      <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <strong style="font-size:0.86rem;">Recent Feedback Inbox</strong>
+          <button class="small" onclick="copyAllOpenFeedback()">📋 Copy Open Feedback for AI</button>
+        </div>
+        <div id="fb-list" style="max-height:200px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;"></div>
       </div>
     </div>
   </div>
@@ -1037,6 +1069,69 @@
       if (!confirm("Delete this job?")) return;
       await api(`/api/jobs/${jobId}?target_date=${currentDate()}`, { method: "DELETE" });
       await loadBoard();
+    }
+
+    let _feedbackCache = [];
+    async function openFeedbackModal() {
+      document.getElementById("feedback-modal").style.display = "flex";
+      await loadFeedbackList();
+    }
+
+    async function loadFeedbackList() {
+      const data = await api("/api/feedback");
+      _feedbackCache = data.items || [];
+      const list = document.getElementById("fb-list");
+      if (!_feedbackCache.length) {
+        list.innerHTML = `<div style="font-size:0.82rem;color:var(--muted);">No feedback submitted yet.</div>`;
+        return;
+      }
+      list.innerHTML = _feedbackCache.map(f => `
+        <div style="padding:8px;border:1px solid var(--border);border-radius:7px;background:${f.status === "resolved" ? "#f9fafb" : "#fff"};font-size:0.8rem;opacity:${f.status === "resolved" ? "0.6" : "1"};">
+          <div style="display:flex;justify-content:space-between;gap:6px;align-items:center;">
+            <span><span class="badge">${f.category}</span> <strong>${f.author || "User"}</strong></span>
+            <div style="display:flex;gap:4px;">
+              ${f.github_issue_url ? `<a href="${f.github_issue_url}" target="_blank" style="font-size:0.74rem;">GitHub Issue</a>` : ""}
+              <button class="small" onclick="toggleFeedbackResolve(${f.id})">${f.status === "resolved" ? "Reopen" : "✓ Fixed"}</button>
+            </div>
+          </div>
+          <div style="margin-top:4px;">${f.message}</div>
+        </div>
+      `).join("");
+    }
+
+    async function submitFeedback() {
+      const message = document.getElementById("fb-msg").value.trim();
+      if (!message) return;
+      const res = await api("/api/feedback", {
+        method: "POST",
+        body: JSON.stringify({
+          category: document.getElementById("fb-cat").value,
+          author: document.getElementById("fb-author").value.trim(),
+          message,
+        }),
+      });
+      document.getElementById("fb-msg").value = "";
+      await loadFeedbackList();
+      if (res.github_issue_url) {
+        showAIResponse("💬 Feedback saved & GitHub Issue created!");
+      }
+    }
+
+    async function toggleFeedbackResolve(id) {
+      await api(`/api/feedback/${id}/resolve`, { method: "POST" });
+      await loadFeedbackList();
+    }
+
+    function copyAllOpenFeedback() {
+      const open = _feedbackCache.filter(f => f.status === "open");
+      if (!open.length) {
+        alert("No open feedback items to copy.");
+        return;
+      }
+      const txt = "Please fix these feedback items from GardenFlow:\n" +
+        open.map((f, i) => `${i + 1}. [${f.category}] (${f.author || "User"}): ${f.message}`).join("\n");
+      navigator.clipboard.writeText(txt);
+      alert("Copied open feedback! Paste it right into your AI chat.");
     }
 
     async function clearTodayJobs() {

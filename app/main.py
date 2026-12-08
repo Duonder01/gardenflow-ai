@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from app.ai_dispatch import process_dispatch_command
 from app.database import Base, engine, ensure_schema_migrations, get_db, SessionLocal
 from app.gumroad import verify_gumroad_license
-from app.models import AppSetting, Client, EventLog, Job, Team, Vehicle, Worker, WorkerAvailability, Zone
+from app.models import AppSetting, Client, EventLog, Feedback, Job, Team, Vehicle, Worker, WorkerAvailability, Zone
 from app.scheduler import (
     auto_form_daily_teams,
     capture_snapshot,
@@ -144,6 +144,12 @@ class JobReassignIn(BaseModel):
 
 class TeamActiveIn(BaseModel):
     active: bool
+
+
+class FeedbackIn(BaseModel):
+    category: str = "bug"
+    message: str
+    author: Optional[str] = ""
 
 
 class ScheduleSettingsIn(BaseModel):
@@ -1153,6 +1159,74 @@ def clear_day_jobs(target_date: Optional[str] = None, db: Session = Depends(get_
     db.add(EventLog(event_type="clear_day", description=f"Cleared {count} job(s) from {d}.", details=snap))
     db.commit()
     return {"ok": True, "cleared": count, "summary": f"Cleared {count} job(s) from {d}."}
+
+
+@app.get("/api/feedback", dependencies=[Depends(require_auth)])
+def list_feedback(db: Session = Depends(get_db)):
+    rows = db.query(Feedback).order_by(Feedback.id.desc()).limit(50).all()
+    return {
+        "items": [
+            {
+                "id": f.id,
+                "created_at": f.created_at.isoformat() if f.created_at else "",
+                "author": f.author,
+                "category": f.category,
+                "message": f.message,
+                "status": f.status,
+                "github_issue_url": f.github_issue_url,
+            }
+            for f in rows
+        ]
+    }
+
+
+@app.post("/api/feedback", dependencies=[Depends(require_auth)])
+async def submit_feedback(body: FeedbackIn, db: Session = Depends(get_db)):
+    msg = (body.message or "").strip()
+    if not msg:
+        raise HTTPException(status_code=400, detail="Please enter feedback.")
+
+    owner_row = db.query(AppSetting).filter(AppSetting.key == "owner_email").first()
+    author = (body.author or "").strip() or (owner_row.value if owner_row else "User")
+    issue_url = ""
+
+    gh_token = os.getenv("GITHUB_TOKEN", "").strip()
+    gh_repo = os.getenv("GITHUB_REPO", "Duonder01/gardenflow-ai").strip()
+    if gh_token and gh_repo:
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                r = await client.post(
+                    f"https://api.github.com/repos/{gh_repo}/issues",
+                    headers={
+                        "Authorization": f"Bearer {gh_token}",
+                        "Accept": "application/vnd.github+json",
+                    },
+                    json={
+                        "title": f"[{body.category.upper()}] {msg[:70]}",
+                        "body": f"**Submitted by:** {author}\n**Category:** {body.category}\n\n{msg}",
+                        "labels": ["feedback"],
+                    },
+                )
+                if r.status_code in (200, 201):
+                    issue_url = r.json().get("html_url", "")
+        except Exception:
+            pass
+
+    fb = Feedback(author=author[:120], category=body.category[:40], message=msg, status="open", github_issue_url=issue_url)
+    db.add(fb)
+    db.commit()
+    return {"ok": True, "id": fb.id, "github_issue_url": issue_url}
+
+
+@app.post("/api/feedback/{fb_id}/resolve", dependencies=[Depends(require_auth)])
+def resolve_feedback(fb_id: int, db: Session = Depends(get_db)):
+    fb = db.query(Feedback).filter(Feedback.id == fb_id).first()
+    if not fb:
+        raise HTTPException(status_code=404, detail="Feedback not found")
+    fb.status = "resolved" if fb.status == "open" else "open"
+    db.commit()
+    return {"ok": True, "status": fb.status}
 
 
 @app.delete("/api/jobs/{job_id}", dependencies=[Depends(require_auth)])

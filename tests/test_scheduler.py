@@ -643,5 +643,13 @@ def test_team_toggle_edit_job_worker_and_clear_day(tmp_path):
         b2 = client.get("/api/board?target_date=2026-12-07").json()
         assert len(b2["jobs"]) == 0
         assert len(b2["teams"]) == 4
+
+        # Feedback loop test
+        fb = client.post("/api/feedback", json={"category": "bug", "author": "Dad", "message": "Button too small on mobile"})
+        assert fb.status_code == 200
+        fb_list = client.get("/api/feedback").json()["items"]
+        assert len(fb_list) == 1
+        assert fb_list[0]["message"] == "Button too small on mobile"
+        assert client.post(f"/api/feedback/{fb_list[0]['id']}/resolve").status_code == 200
     finally:
         app.dependency_overrides.clear()
