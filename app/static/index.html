@@ -437,7 +437,8 @@
       <input id="date-picker" type="date" onchange="loadBoard()" />
     </div>
     <div class="header-actions">
-      <button id="undo-btn" class="secondary-light" onclick="undoLast()" disabled>↩️ Undo</button>
+      <span id="working-pill" style="display:none;background:rgba(255,255,255,0.2);padding:4px 10px;border-radius:999px;font-size:0.78rem;font-weight:600;">⏳ Working...</span>
+      <button id="undo-btn" class="secondary-light" onclick="undoLast()">↩️ Undo</button>
       <button class="secondary-light" onclick="openRoutesModal()">📋 Routes &amp; Pack</button>
       <button class="secondary-light" onclick="rainOutDay()">🌧️ Rain-Out</button>
       <button class="secondary-light" onclick="openBulkModal()">📥 Bulk Add / CSV</button>
@@ -445,6 +446,9 @@
       <button id="logout-btn" class="secondary-light" style="display:none;" onclick="logout()">🔒 Log Out</button>
     </div>
   </header>
+  <div id="global-loader" style="display:none;height:4px;width:100%;background:#d1fae5;overflow:hidden;">
+    <div style="width:35%;height:100%;background:var(--green);animation:gf-indeterminate 1s infinite ease-in-out;"></div>
+  </div>
 
   <nav class="tabs-bar">
     <button class="tab-btn active" onclick="switchTab('schedule', this)">📅 Today's Schedule</button>
@@ -500,8 +504,8 @@
       <div class="ai-bar">
         <div class="ai-input-row">
           <input id="ai-input" type="text" placeholder="Tell the AI what changed (e.g. 'Carlos is sick', 'Team Alpha is 45m late', 'Truck 3 broke down')..." onkeydown="if(event.key==='Enter') sendAI()" />
-          <button class="primary" onclick="sendAI()">Update Schedule</button>
-          <button onclick="rebalanceAll()" title="Re-optimize all jobs">⚡ Optimize</button>
+          <button id="ai-submit-btn" class="primary" onclick="sendAI()">Update Schedule</button>
+          <button id="opt-btn" onclick="rebalanceAll()" title="Re-optimize all jobs">⚡ Optimize</button>
         </div>
         <div class="quick-chips">
           <span>Examples:</span>
@@ -852,20 +856,34 @@
       return el.value;
     }
 
+    let _inFlight = 0;
+    function _setBusy(delta) {
+      _inFlight = Math.max(0, _inFlight + delta);
+      const loader = document.getElementById("global-loader");
+      const pill = document.getElementById("working-pill");
+      if (loader) loader.style.display = _inFlight > 0 ? "block" : "none";
+      if (pill) pill.style.display = _inFlight > 0 ? "inline-block" : "none";
+    }
+
     async function api(url, opts = {}) {
-      const res = await fetch(url, {
-        headers: { "Content-Type": "application/json" },
-        ...opts,
-      });
-      if (res.status === 401) {
-        location.reload();
-        return;
+      _setBusy(1);
+      try {
+        const res = await fetch(url, {
+          headers: { "Content-Type": "application/json" },
+          ...opts,
+        });
+        if (res.status === 401) {
+          location.reload();
+          return;
+        }
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: "Request failed" }));
+          throw new Error(err.detail || "Request failed");
+        }
+        return res.json();
+      } finally {
+        _setBusy(-1);
       }
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: "Request failed" }));
-        throw new Error(err.detail || "Request failed");
-      }
-      return res.json();
     }
 
     function showAIResponse(msg, isError = false) {
@@ -883,9 +901,12 @@
 
     async function sendAI() {
       const input = document.getElementById("ai-input");
+      const btn = document.getElementById("ai-submit-btn");
       const prompt = input.value.trim();
       if (!prompt) return;
-      showAIResponse("Updating schedule...");
+      btn.disabled = true;
+      btn.textContent = "⏳ Updating...";
+      showAIResponse("⏳ AI is analyzing & updating the schedule...");
       try {
         const res = await api("/api/dispatch/ai", {
           method: "POST",
@@ -896,6 +917,9 @@
         await loadBoard();
       } catch (e) {
         showAIResponse("Error: " + e.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Update Schedule";
       }
     }
 

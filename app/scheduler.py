@@ -263,8 +263,13 @@ def can_team_do_job(team: Team, job: Job, db: Session | None = None, cand_start:
     return True, "OK"
 
 
-def capture_snapshot(db: Session) -> str:
-    """Serialize current schedule & fleet state for 1-click Undo."""
+def capture_snapshot(db: Session, target_date: str | None = None) -> str:
+    """Serialize current schedule & fleet state for 1-click Undo (excluding old completed history)."""
+    jobs_q = db.query(Job)
+    if target_date:
+        jobs_q = jobs_q.filter((Job.scheduled_date == target_date) | (Job.status != "completed"))
+    else:
+        jobs_q = jobs_q.filter(Job.status != "completed")
     snap = {
         "vehicles": [
             {"id": v.id, "status": v.status}
@@ -286,7 +291,7 @@ def capture_snapshot(db: Session) -> str:
                 "assigned_team_id": j.assigned_team_id,
                 "status": j.status,
             }
-            for j in db.query(Job).all()
+            for j in jobs_q.all()
         ],
     }
     return json.dumps(snap)
