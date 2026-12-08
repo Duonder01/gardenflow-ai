@@ -844,20 +844,64 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
         seen_hashes.add(digest)
         return False
 
+    # Pre-load existing Zones and Clients into memory to avoid thousands of slow DB round-trips
+    existing_zones = {z.name.strip().lower(): z for z in db.query(Zone).all()}
+    existing_clients = {c.name.strip().lower(): c for c in db.query(Client).all()}
+
     def ensure_zone(zname: str) -> str:
-        zn = (zname or "").strip() or "Central"
-        if not db.query(Zone).filter(Zone.name == zn).first():
-            zc = geocode_place(zn)
-            db.add(Zone(name=zn, lat=zc[0] if zc else None, lng=zc[1] if zc else None))
-            db.flush()
-        return zn
+        zn = ((zname or "").strip() or "Central")[:80]
+        if zn.lower() not in existing_zones:
+            z_obj = Zone(name=zn)
+            db.add(z_obj)
+            existing_zones[zn.lower()] = z_obj
+        return existing_zones[zn.lower()].name
+
+    def fast_upsert_client(name: str, addr: str, zname: str, btype: str, access: str, jtype: str, dur: int, vtype: str, notes: str) -> None:
+        cname = name.strip()[:120]
+        if not cname:
+            return
+        key = cname.lower()
+        c = existing_clients.get(key)
+        if c:
+            if addr and addr != "TBD":
+                c.address = addr[:200]
+            if zname:
+                c.zone = zname[:80]
+            if btype:
+                c.building_type = btype[:60]
+            if access:
+                c.access_code = access[:120]
+            if jtype:
+                c.default_job_type = jtype[:60]
+            if dur:
+                c.default_duration = dur
+            if vtype:
+                c.default_vehicle_type = vtype[:20]
+            if notes:
+                c.notes = notes
+        else:
+            c = Client(
+                name=cname,
+                address=(addr or "TBD")[:200],
+                zone=zname[:80],
+                building_type=btype[:60],
+                access_code=access[:120],
+                client_present="",
+                default_job_type=jtype[:60],
+                default_duration=dur,
+                default_workers=3,
+                default_vehicle_type=vtype[:20],
+                notes=notes,
+            )
+            db.add(c)
+            existing_clients[key] = c
 
     # 1. Import Jobber Clients CSV(s)
     for c_csv in client_texts:
         if _is_duplicate_and_record(c_csv):
             skipped_duplicates += 1
             continue
-        reader = csv.DictReader(io.StringIO(c_csv.strip()))
+        reader = csv.DictReader(io.StringIO(c_csv.strip().lstrip("\ufeff")))
         for row in reader:
             cname = _pick_col(row, ["client name", "company name", "name"])
             if not cname:
@@ -873,15 +917,16 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
             btype = "Commercial" if "commercial" in notes.lower() else ("HOA / Condo" if "hoa" in notes.lower() else "")
             access_m = re.search(r"((?:gate|code|pin|key|lockbox)[^,;\n]*)", notes, re.IGNORECASE)
             access_code = access_m.group(1).strip() if access_m else ""
-            _upsert_client(db, cname, addr or "TBD", zname, btype, access_code, "", "mowing", 60, 3, "any", notes)
+            fast_upsert_client(cname, addr or "TBD", zname, btype, access_code, "mowing", 60, "any", notes)
             clients_imported += 1
 
     # 2. Import Jobber Jobs / Visits CSV(s)
+    has_active_or_future = False
     for j_csv in job_texts:
         if _is_duplicate_and_record(j_csv):
             skipped_duplicates += 1
             continue
-        reader = csv.DictReader(io.StringIO(j_csv.strip()))
+        reader = csv.DictReader(io.StringIO(j_csv.strip().lstrip("\ufeff")))
         for row in reader:
             cname = _pick_col(row, ["client name", "client", "customer", "company name", "name"])
             if not cname:
@@ -889,7 +934,7 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
             addr = _pick_col(row, ["service address", "property address", "street 1", "address", "street"])
             city = _pick_col(row, ["service city", "city", "zone", "area"])
             zname = ensure_zone(city)
-            title = _pick_col(row, ["title", "job title", "line items", "service", "job type"]) or "mowing"
+            title = (_pick_col(row, ["title", "job title", "line items", "service", "job type"]) or "mowing")[:60]
             tl = title.lower()
             jtype = title
             for k, mapped in [("mow", "mowing"), ("lawn", "mowing"), ("hedge", "hedging"), ("tree", "tree_work"), ("plant", "planting"), ("prun", "pruning"), ("weed", "weeding"), ("clean", "cleanup")]:
@@ -916,19 +961,17 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
 
             j_date = _parse_any_date(_pick_col(row, ["scheduled date", "start date", "date", "visit date"]), today_str)
             is_past = j_date < today_str
+            if not is_past:
+                has_active_or_future = True
             vtype = "truck" if jtype in ("mowing", "tree_work", "cleanup") else "any"
 
-            _upsert_client(db, cname, addr or "TBD", zname, "", "", "", jtype, dur, 3, vtype, notes)
-            # Only geocode active/future jobs so historical imports finish in < 2s
-            jc = (geocode_place(addr) or geocode_place(zname)) if not is_past else None
+            fast_upsert_client(cname, addr or "TBD", zname, "", "", jtype, dur, vtype, notes)
             db.add(
                 Job(
-                    client_name=cname,
-                    address=addr or "TBD",
-                    zone=zname,
-                    lat=jc[0] if jc else None,
-                    lng=jc[1] if jc else None,
-                    job_type=jtype,
+                    client_name=cname[:120],
+                    address=(addr or "TBD")[:200],
+                    zone=zname[:80],
+                    job_type=jtype[:60],
                     duration_minutes=dur,
                     required_workers=3,
                     required_vehicle_type=vtype,
@@ -948,7 +991,7 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
 
     db.add(EventLog(event_type="jobber_import", description=f"Imported {clients_imported} client(s) and {jobs_imported} job(s) from Jobber (skipped {skipped_duplicates} duplicate file(s)).", details=snap))
     db.commit()
-    if jobs_imported > 0:
+    if has_active_or_future:
         rebalance_schedule(db, today_str, reason="Jobber import", snap="")
     dup_note = f" (disregarded {skipped_duplicates} duplicate file(s) already imported)" if skipped_duplicates else ""
     return {

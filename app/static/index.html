@@ -1093,7 +1093,8 @@
     async function submitJobberImport() {
       const cFiles = [...(document.getElementById("jobber-clients-file").files || [])];
       const jFiles = [...(document.getElementById("jobber-jobs-file").files || [])];
-      if (!cFiles.length && !jFiles.length) {
+      const totalFiles = cFiles.length + jFiles.length;
+      if (!totalFiles) {
         alert("Please select at least one Jobber CSV file.");
         return;
       }
@@ -1103,22 +1104,45 @@
       btn.disabled = true;
       btn.textContent = "Importing...";
       prog.style.display = "block";
-      progText.textContent = `⏳ Reading & importing ${cFiles.length + jFiles.length} file(s)...`;
+
+      let totalClients = 0;
+      let totalJobs = 0;
+      let totalDupes = 0;
+      let step = 0;
 
       try {
-        const clients_csvs = (await Promise.all(cFiles.map(f => _readFileText(f)))).filter(Boolean);
-        const jobs_csvs = (await Promise.all(jFiles.map(f => _readFileText(f)))).filter(Boolean);
-        const res = await api("/api/import/jobber", {
-          method: "POST",
-          body: JSON.stringify({ clients_csvs, jobs_csvs }),
-        });
+        for (const f of cFiles) {
+          step++;
+          progText.textContent = `⏳ Importing file ${step} of ${totalFiles} (${f.name})...`;
+          const text = await _readFileText(f);
+          if (!text.trim()) continue;
+          const res = await api("/api/import/jobber", {
+            method: "POST",
+            body: JSON.stringify({ clients_csvs: [text], jobs_csvs: [] }),
+          });
+          totalClients += res.clients_imported || 0;
+          totalDupes += res.skipped_duplicates || 0;
+        }
+        for (const f of jFiles) {
+          step++;
+          progText.textContent = `⏳ Importing file ${step} of ${totalFiles} (${f.name})...`;
+          const text = await _readFileText(f);
+          if (!text.trim()) continue;
+          const res = await api("/api/import/jobber", {
+            method: "POST",
+            body: JSON.stringify({ clients_csvs: [], jobs_csvs: [text] }),
+          });
+          totalJobs += res.jobs_imported || 0;
+          totalDupes += res.skipped_duplicates || 0;
+        }
         document.getElementById("jobber-clients-file").value = "";
         document.getElementById("jobber-jobs-file").value = "";
         document.getElementById("bulk-modal").style.display = "none";
-        showAIResponse("📂 " + res.summary);
+        const dupNote = totalDupes ? ` (disregarded ${totalDupes} duplicate file(s))` : "";
+        showAIResponse(`📂 Imported ${totalClients} client(s) and ${totalJobs} job(s) from ${totalFiles} file(s)${dupNote}.`);
         await loadBoard();
       } catch (e) {
-        alert("Import failed: " + e.message);
+        alert("Import failed on file " + step + ": " + e.message);
       } finally {
         btn.disabled = false;
         btn.textContent = "📂 Import From Jobber";
