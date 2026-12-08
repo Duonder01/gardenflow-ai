@@ -737,7 +737,7 @@
         <code>Client | Address | Area/Zone | Job Type | Minutes | Vehicle | Notes</code>
       </p>
       <div style="margin-bottom:8px;">
-        <input type="file" accept=".csv,.txt" onchange="loadBulkFile(this)" style="font-size:0.82rem;" />
+        <input id="bulk-file-input" type="file" accept=".csv,.txt" multiple onchange="loadBulkFile(this)" style="font-size:0.82rem;" />
       </div>
       <textarea id="bulk-text" rows="5" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:8px;font-family:ui-monospace,monospace;font-size:0.8rem;" placeholder="Mrs. Alvarez | 55 River Rd | Thornhill | mowing | 60 | truck | Gate #4412&#10;Oakwood Plaza | 200 Main St | North York | hedging | 90 | any | Commercial&#10;Dr. Lin | 18 Pine Ave | Vaughan | tree_work | 120 | truck |"></textarea>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
@@ -751,11 +751,11 @@
           Upload your exported <strong>Jobber Clients CSV</strong> and/or <strong>Jobber Jobs/Visits CSV</strong>. Past jobs are saved as client history for the AI; today's &amp; future jobs are scheduled automatically.
         </p>
         <div class="form-grid">
-          <label>Jobber Clients CSV (optional)
-            <input id="jobber-clients-file" type="file" accept=".csv" />
+          <label>Jobber Clients CSV(s) (optional)
+            <input id="jobber-clients-file" type="file" accept=".csv" multiple />
           </label>
-          <label>Jobber Jobs / Visits CSV (optional)
-            <input id="jobber-jobs-file" type="file" accept=".csv" />
+          <label>Jobber Jobs / Visits CSV(s) (optional)
+            <input id="jobber-jobs-file" type="file" accept=".csv" multiple />
           </label>
         </div>
         <div style="display:flex;justify-content:flex-end;margin-top:10px;">
@@ -1042,15 +1042,17 @@
     }
 
     function openBulkModal() {
+      document.getElementById("bulk-file-input").value = "";
+      document.getElementById("jobber-clients-file").value = "";
+      document.getElementById("jobber-jobs-file").value = "";
       document.getElementById("bulk-modal").style.display = "flex";
     }
 
-    function loadBulkFile(input) {
-      const file = input.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = e => { document.getElementById("bulk-text").value = e.target.result; };
-      reader.readAsText(file);
+    async function loadBulkFile(input) {
+      const files = [...(input.files || [])];
+      if (!files.length) return;
+      const texts = await Promise.all(files.map(f => _readFileText(f)));
+      document.getElementById("bulk-text").value = texts.join("\n");
     }
 
     async function submitBulkJobs() {
@@ -1062,6 +1064,7 @@
       });
       document.getElementById("bulk-modal").style.display = "none";
       document.getElementById("bulk-text").value = "";
+      document.getElementById("bulk-file-input").value = "";
       showAIResponse("📥 " + res.summary);
       await loadBoard();
     }
@@ -1076,18 +1079,20 @@
     }
 
     async function submitJobberImport() {
-      const cFile = document.getElementById("jobber-clients-file").files[0];
-      const jFile = document.getElementById("jobber-jobs-file").files[0];
-      const clients_csv = await _readFileText(cFile);
-      const jobs_csv = await _readFileText(jFile);
-      if (!clients_csv && !jobs_csv) {
+      const cFiles = [...(document.getElementById("jobber-clients-file").files || [])];
+      const jFiles = [...(document.getElementById("jobber-jobs-file").files || [])];
+      const clients_csvs = (await Promise.all(cFiles.map(f => _readFileText(f)))).filter(Boolean);
+      const jobs_csvs = (await Promise.all(jFiles.map(f => _readFileText(f)))).filter(Boolean);
+      if (!clients_csvs.length && !jobs_csvs.length) {
         alert("Please select at least one Jobber CSV file.");
         return;
       }
       const res = await api("/api/import/jobber", {
         method: "POST",
-        body: JSON.stringify({ clients_csv, jobs_csv }),
+        body: JSON.stringify({ clients_csvs, jobs_csvs }),
       });
+      document.getElementById("jobber-clients-file").value = "";
+      document.getElementById("jobber-jobs-file").value = "";
       document.getElementById("bulk-modal").style.display = "none";
       showAIResponse("📂 " + res.summary);
       await loadBoard();
@@ -1310,7 +1315,7 @@
       const zones = boardData.zones && boardData.zones.length ? boardData.zones : ["Central"];
       const zListEl = document.getElementById("zones-list");
       if (zListEl) {
-        zListEl.innerHTML = zones.map(z => `<span class="worker-tag" style="cursor:default;">📍 ${z}</span>`).join("");
+        zListEl.innerHTML = zones.map(z => `<span class="worker-tag" style="cursor:default;">📍 ${z} <span style="cursor:pointer;margin-left:4px;color:var(--red);" title="Remove area" onclick='deleteZone(${JSON.stringify(z)})'>✕</span></span>`).join("");
       }
       if (boardData.settings) {
         document.getElementById("cfg-start").value = String(boardData.settings.work_start);
@@ -1506,6 +1511,11 @@
       if (!name) return;
       await api("/api/zones", { method: "POST", body: JSON.stringify({ name }) });
       inp.value = "";
+      await loadBoard();
+    }
+
+    async function deleteZone(name) {
+      await api(`/api/zones?name=${encodeURIComponent(name)}`, { method: "DELETE" });
       await loadBoard();
     }
 

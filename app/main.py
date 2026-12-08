@@ -159,6 +159,8 @@ class BulkJobsIn(BaseModel):
 class JobberImportIn(BaseModel):
     clients_csv: Optional[str] = ""
     jobs_csv: Optional[str] = ""
+    clients_csvs: list[str] = []
+    jobs_csvs: list[str] = []
 
 
 class AuthCheckIn(BaseModel):
@@ -819,7 +821,10 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
     import io
     import re
 
-    if not (body.clients_csv or "").strip() and not (body.jobs_csv or "").strip():
+    client_texts = [c for c in ([body.clients_csv or ""] + list(body.clients_csvs or [])) if c.strip()]
+    job_texts = [j for j in ([body.jobs_csv or ""] + list(body.jobs_csvs or [])) if j.strip()]
+
+    if not client_texts and not job_texts:
         raise HTTPException(status_code=400, detail="Please upload at least one Jobber CSV (Clients or Jobs).")
 
     snap = capture_snapshot(db)
@@ -835,9 +840,9 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
             db.flush()
         return zn
 
-    # 1. Import Jobber Clients CSV
-    if (body.clients_csv or "").strip():
-        reader = csv.DictReader(io.StringIO(body.clients_csv.strip()))
+    # 1. Import Jobber Clients CSV(s)
+    for c_csv in client_texts:
+        reader = csv.DictReader(io.StringIO(c_csv.strip()))
         for row in reader:
             cname = _pick_col(row, ["client name", "company name", "name"])
             if not cname:
@@ -856,9 +861,9 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
             _upsert_client(db, cname, addr or "TBD", zname, btype, access_code, "", "mowing", 60, 3, "any", notes)
             clients_imported += 1
 
-    # 2. Import Jobber Jobs / Visits CSV
-    if (body.jobs_csv or "").strip():
-        reader = csv.DictReader(io.StringIO(body.jobs_csv.strip()))
+    # 2. Import Jobber Jobs / Visits CSV(s)
+    for j_csv in job_texts:
+        reader = csv.DictReader(io.StringIO(j_csv.strip()))
         for row in reader:
             cname = _pick_col(row, ["client name", "client", "customer", "company name", "name"])
             if not cname:
@@ -1109,6 +1114,16 @@ def add_zone(body: ZoneIn, db: Session = Depends(get_db)):
     db.add(EventLog(event_type="zone", description=f"Added service zone: {name}"))
     db.commit()
     return {"ok": True, "id": z.id, "name": z.name}
+
+
+@app.delete("/api/zones", dependencies=[Depends(require_auth)])
+def delete_zone(name: str, db: Session = Depends(get_db)):
+    z = db.query(Zone).filter(Zone.name == name.strip()).first()
+    if z:
+        db.delete(z)
+        db.add(EventLog(event_type="zone", description=f"Removed service zone: {name}"))
+        db.commit()
+    return {"ok": True}
 
 
 @app.post("/api/company/clear", dependencies=[Depends(require_auth)])
