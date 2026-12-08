@@ -166,7 +166,7 @@ class SetupWorkerIn(BaseModel):
 class CompanySetupIn(BaseModel):
     zones: list[str] = []
     vehicles: list[SetupVehicleIn]
-    teams: list[SetupTeamIn]
+    teams: list[SetupTeamIn] = []
     workers: list[SetupWorkerIn]
 
 
@@ -299,7 +299,7 @@ def get_board(target_date: Optional[str] = None, db: Session = Depends(get_db)):
 
     return {
         "date": d,
-        "needs_setup": len(teams) == 0,
+        "needs_setup": len(teams) == 0 and len(workers) == 0 and len(vehicles) == 0,
         "can_undo": can_undo,
         "zones": all_zones,
         "warnings": get_warnings(db, d),
@@ -599,9 +599,11 @@ def update_job(job_id: int, body: JobReassignIn, db: Session = Depends(get_db)):
 
 @app.post("/api/setup", dependencies=[Depends(require_auth)])
 def company_setup(body: CompanySetupIn, db: Session = Depends(get_db)):
-    """First-time company setup: creates initial zones, vehicles, teams, and workers."""
-    if not body.teams:
-        raise HTTPException(status_code=400, detail="Please add at least one team.")
+    """First-time company setup: creates initial zones, vehicles, and workers (teams auto-form dynamically)."""
+    if not body.vehicles:
+        raise HTTPException(status_code=400, detail="Please add at least one vehicle.")
+    if not body.workers:
+        raise HTTPException(status_code=400, detail="Please add at least one worker.")
 
     for zname in body.zones:
         zn = zname.strip()
@@ -665,8 +667,8 @@ def company_setup(body: CompanySetupIn, db: Session = Depends(get_db)):
         )
     )
     db.commit()
-    # If workers weren't manually pinned to teams, auto-form today's initial teams
-    if body.workers and all(w.team_index is None for w in body.workers):
+    # Auto-form today's initial teams dynamically from vehicles, drivers, and workers
+    if not created_teams or (body.workers and all(w.team_index is None for w in body.workers)):
         auto_form_daily_teams(db, date.today().isoformat())
     return {"ok": True}
 

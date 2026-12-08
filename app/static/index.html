@@ -475,11 +475,7 @@
         <div id="setup-vehicles" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;"></div>
         <button class="small" onclick="addSetupVehicle()">+ Add Vehicle</button>
 
-        <h3 style="margin-top:18px;">3. Teams</h3>
-        <div id="setup-teams" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;"></div>
-        <button class="small" onclick="addSetupTeam()">+ Add Team</button>
-
-        <h3 style="margin-top:18px;">4. Workers</h3>
+        <h3 style="margin-top:18px;">3. Workers</h3>
         <div id="setup-workers" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;"></div>
         <button class="small" onclick="addSetupWorker()">+ Add Worker</button>
 
@@ -920,7 +916,6 @@
       await api("/api/company/clear", { method: "POST" });
       setupInitialized = false;
       document.getElementById("setup-vehicles").innerHTML = "";
-      document.getElementById("setup-teams").innerHTML = "";
       document.getElementById("setup-workers").innerHTML = "";
       await loadBoard();
     }
@@ -1078,8 +1073,9 @@
         uPanel.style.display = "none";
       }
 
-      // Clean Schedule Grid
-      document.getElementById("teams-grid").innerHTML = boardData.teams.map(t => {
+      // Clean Schedule Grid (only active teams for today)
+      const activeTeams = boardData.teams.filter(t => t.active);
+      document.getElementById("teams-grid").innerHTML = activeTeams.map(t => {
         const teamJobs = boardData.jobs.filter(j => j.assigned_team_id === t.id);
         const activeCount = t.workers.filter(w => w.status === "active").length;
         const vText = t.vehicle ? `${t.vehicle.vehicle_type === "truck" ? "🚚" : "🚐"} ${t.vehicle.name.split("(")[0].trim()}` : "❌ No Vehicle";
@@ -1115,7 +1111,7 @@
       if (zListEl) {
         zListEl.innerHTML = zones.map(z => `<span class="worker-tag" style="cursor:default;">📍 ${z}</span>`).join("");
       }
-      document.getElementById("crews-manage-grid").innerHTML = boardData.teams.map(t => `
+      document.getElementById("crews-manage-grid").innerHTML = activeTeams.map(t => `
         <div class="team-card">
           <div class="team-header">
             <div>
@@ -1174,8 +1170,6 @@
       renderSetupZones();
       addSetupVehicle("Truck 1", "truck", 5);
       addSetupVehicle("Van 1", "van", 5);
-      addSetupTeam("Team 1");
-      addSetupTeam("Team 2");
       addSetupWorker("", "mowing,hedging", true);
       addSetupWorker("", "mowing,hedging", false);
       addSetupWorker("", "planting,pruning", true);
@@ -1263,11 +1257,6 @@
           equipment: "",
         };
       });
-      const teams = [...document.querySelectorAll("#setup-teams > div")].map((r, idx) => ({
-        name: r.querySelector(".st-name").value.trim() || `Team ${idx + 1}`,
-        home_zone: setupZones[0] || "Main Yard",
-        vehicle_index: idx < vehicles.length ? idx : null,
-      }));
       const workers = [...document.querySelectorAll("#setup-workers > div")]
         .filter(r => r.querySelector(".sw-name").value.trim() !== "")
         .map(r => ({
@@ -1279,7 +1268,7 @@
 
       await api("/api/setup", {
         method: "POST",
-        body: JSON.stringify({ zones: setupZones, vehicles, teams, workers }),
+        body: JSON.stringify({ zones: setupZones, vehicles, teams: [], workers }),
       });
       await loadBoard();
     }

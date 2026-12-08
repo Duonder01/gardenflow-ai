@@ -810,49 +810,84 @@ def create_job_with_recurrence(db: Session, job_data: dict) -> dict:
 
 def auto_form_daily_teams(db: Session, target_date: str) -> dict:
     """
-    Dynamically form today's teams from the active worker pool and available vehicles:
-    - Assigns available vehicles to active teams.
-    - Guarantees every team with a vehicle gets at least 1 driver (can_drive=True).
-    - Distributes remaining active workers across teams up to vehicle seat capacity,
-      matching skills to jobs when jobs exist.
-    - Rebalances jobs onto the newly formed teams.
+    Dynamically determine how many teams to run today based on:
+    - Today's scheduled jobs (workload + required vehicle types)
+    - Available passenger vehicles (capacity > 0)
+    - Active drivers (can_drive=True) and active workers
+    Activates Team 1..K (creating extra teams if needed) and deactivates unused teams for the day.
     """
     snap = capture_snapshot(db)
-    teams = db.query(Team).filter(Team.active.is_(True)).order_by(Team.id.asc()).all()
-    avail_vehicles = db.query(Vehicle).filter(Vehicle.status == "available").order_by(Vehicle.id.asc()).all()
+    avail_vehicles = [
+        v for v in db.query(Vehicle).filter(Vehicle.status == "available").order_by(Vehicle.id.asc()).all()
+        if (v.capacity or 0) > 0
+    ]
     active_pool = db.query(Worker).filter(Worker.status == "active").order_by(Worker.id.asc()).all()
-
-    if not teams:
-        return {"ok": False, "summary": "No active teams configured."}
-
-    # 1. Assign available vehicles to teams
-    used_v_ids = {t.vehicle_id for t in teams if t.vehicle and t.vehicle.status == "available"}
-    free_vehicles = [v for v in avail_vehicles if v.id not in used_v_ids]
-    for t in teams:
-        if not t.vehicle or t.vehicle.status != "available":
-            t.vehicle_id = free_vehicles.pop(0).id if free_vehicles else None
-
-    db.flush()
-    active_teams = [t for t in teams if t.vehicle_id is not None]
-    if not active_teams:
-        return {"ok": False, "summary": "No available vehicles to form teams."}
-
-    # Reset all active workers to pool before re-forming
-    for w in active_pool:
-        w.team_id = None
-
     drivers = [w for w in active_pool if w.can_drive]
     non_drivers = [w for w in active_pool if not w.can_drive]
+
+    if not avail_vehicles or not drivers:
+        return {"ok": False, "summary": "Need at least 1 available passenger vehicle and 1 active driver."}
+
+    max_teams = min(len(avail_vehicles), len(drivers))
+    jobs_today = db.query(Job).filter(Job.scheduled_date == target_date, Job.status != "completed").all()
+
+    if jobs_today:
+        total_mins = sum(j.duration_minutes + 15 for j in jobs_today)
+        # Target ~360-400 min of work per team (leaving room for 60m breaks)
+        needed_by_time = max(1, math.ceil(total_mins / 380))
+        # Ensure we have at least enough teams for distinct required vehicle types if available
+        req_types = {j.required_vehicle_type for j in jobs_today if j.required_vehicle_type and j.required_vehicle_type != "any"}
+        k = max(needed_by_time, min(len(req_types), max_teams))
+        k = max(1, min(k, max_teams))
+    else:
+        k = max_teams
+
+    # Prioritize vehicles matching today's job vehicle requirements
+    req_v_types = [j.required_vehicle_type for j in jobs_today if j.required_vehicle_type != "any"]
+    chosen_vehicles: list[Vehicle] = []
+    remaining_v = list(avail_vehicles)
+    for rt in req_v_types:
+        if len(chosen_vehicles) >= k:
+            break
+        match = next((v for v in remaining_v if v.vehicle_type == rt), None)
+        if match:
+            chosen_vehicles.append(match)
+            remaining_v.remove(match)
+    while len(chosen_vehicles) < k and remaining_v:
+        chosen_vehicles.append(remaining_v.pop(0))
+
+    # Ensure at least k Team rows exist
+    all_teams = db.query(Team).order_by(Team.id.asc()).all()
+    default_zone = (db.query(Zone).order_by(Zone.id.asc()).first().name if db.query(Zone).first() else "Central")
+    while len(all_teams) < k:
+        new_t = Team(name=f"Team {len(all_teams) + 1}", home_zone=default_zone, delay_minutes=0, active=True)
+        db.add(new_t)
+        db.flush()
+        all_teams.append(new_t)
+
+    # Clear all active worker assignments and vehicle links first
+    for w in active_pool:
+        w.team_id = None
+    for idx, t in enumerate(all_teams):
+        if idx < k:
+            t.active = True
+            t.vehicle_id = chosen_vehicles[idx].id
+        else:
+            t.active = False
+            t.vehicle_id = None
+
+    db.flush()
+    active_teams = all_teams[:k]
     team_counts: dict[int, int] = {t.id: 0 for t in active_teams}
 
-    # 2. Give every team 1 driver first
+    # Give every active team 1 driver first
     for t in active_teams:
         if drivers:
             d = drivers.pop(0)
             d.team_id = t.id
             team_counts[t.id] += 1
 
-    # 3. Distribute remaining workers evenly up to each vehicle's seat capacity
+    # Distribute remaining workers evenly up to each vehicle's seat capacity
     remaining = drivers + non_drivers
     while remaining:
         progressed = False
@@ -869,9 +904,10 @@ def auto_form_daily_teams(db: Session, target_date: str) -> dict:
             break
 
     db.flush()
-    rebal = rebalance_schedule(db, target_date, reason="Auto-formed daily teams", snap=snap)
+    rebal = rebalance_schedule(db, target_date, reason=f"Auto-formed {k} daily team(s)", snap=snap)
     return {
         "ok": True,
-        "summary": f"Formed {len(active_teams)} daily team(s) from {len(active_pool)} active workers. {rebal['summary']}",
+        "team_count": k,
+        "summary": f"Formed {k} team(s) for today from {len(active_pool)} active workers. {rebal['summary']}",
         "warnings": rebal["warnings"],
     }

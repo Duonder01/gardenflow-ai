@@ -396,7 +396,9 @@ def test_dynamic_daily_teams_and_real_coords_routing(db):
 
     res = auto_form_daily_teams(db, "2026-12-07")
     assert res["ok"] is True
-    for t in db.query(Team).all():
+    active_teams = db.query(Team).filter(Team.active.is_(True)).all()
+    assert len(active_teams) >= 2
+    for t in active_teams:
         active_w = [w for w in t.workers if w.status == "active"]
         assert len(active_w) >= 1
         assert any(w.can_drive for w in active_w)
