@@ -339,3 +339,38 @@ def test_ai_partial_vehicle_tailgate_restriction_keeps_non_wheeled_jobs(db):
     alpha_jobs = db.query(Job).filter(Job.assigned_team_id == team_alpha.id, Job.scheduled_date == "2026-12-07").all()
     assert all(j.job_type != "mowing" for j in alpha_jobs)
     assert any(j.client_name == "Mrs. Henderson" for j in alpha_jobs)
+
+
+def test_universal_ai_primitives_and_undo(db):
+    from app.ai_dispatch import execute_parsed_actions
+
+    henderson = db.query(Job).filter(Job.client_name == "Mrs. Henderson").first()
+    bravo = db.query(Team).filter(Team.name == "Team Bravo").first()
+    jake = db.query(Worker).filter(Worker.name.like("Jake%")).first()
+
+    res = execute_parsed_actions(
+        db,
+        [
+            {"action": "reassign_job", "job_id": henderson.id, "team_id": bravo.id, "notes": "Save gas on return trip"},
+            {"action": "update_job_constraints", "job_id": henderson.id, "window_start": 720},
+            {"action": "move_worker", "worker_id": jake.id, "team_id": bravo.id},
+            {"action": "note", "message": "Moved Mrs. Henderson and Jake to Team Bravo to reduce driving."},
+        ],
+        "2026-12-07",
+        mode="llm",
+    )
+    assert res["ok"] is True
+    db.refresh(henderson)
+    db.refresh(jake)
+    assert henderson.assigned_team_id == bravo.id
+    assert henderson.start_minute >= 720
+    assert jake.team_id == bravo.id
+    assert "reduce driving" in res["summary"]
+
+    # 1-click Undo must revert all of those edits together
+    undo_res = undo_last_change(db)
+    assert undo_res["ok"] is True
+    db.refresh(henderson)
+    db.refresh(jake)
+    assert henderson.assigned_team_id != bravo.id
+    assert jake.team_id != bravo.id

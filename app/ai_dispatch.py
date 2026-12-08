@@ -8,7 +8,10 @@ from sqlalchemy.orm import Session
 
 from app.models import Job, Team, Vehicle, Worker, Zone
 from app.scheduler import (
+    _cascade_team_times,
+    capture_snapshot,
     create_job_with_recurrence,
+    get_warnings,
     handle_rain_out,
     handle_sick_call,
     handle_team_delay,
@@ -17,14 +20,42 @@ from app.scheduler import (
     rebalance_schedule,
     undo_last_change,
 )
+from app.models import EventLog
 
 
-def _build_context(db: Session) -> dict:
+def _build_context(db: Session, target_date: str | None = None) -> dict:
+    jobs_q = db.query(Job)
+    if target_date:
+        jobs_q = jobs_q.filter(Job.scheduled_date == target_date)
     return {
         "zones": [z.name for z in db.query(Zone).all()],
-        "workers": [{"id": w.id, "name": w.name, "status": w.status, "team_id": w.team_id} for w in db.query(Worker).all()],
-        "teams": [{"id": t.id, "name": t.name, "home_zone": t.home_zone, "delay_minutes": t.delay_minutes} for t in db.query(Team).all()],
-        "vehicles": [{"id": v.id, "name": v.name, "type": v.vehicle_type, "equipment": v.equipment, "status": v.status} for v in db.query(Vehicle).all()],
+        "workers": [
+            {"id": w.id, "name": w.name, "status": w.status, "team_id": w.team_id, "can_drive": w.can_drive, "skills": w.skills}
+            for w in db.query(Worker).all()
+        ],
+        "teams": [
+            {"id": t.id, "name": t.name, "home_zone": t.home_zone, "vehicle_id": t.vehicle_id, "delay_minutes": t.delay_minutes}
+            for t in db.query(Team).all()
+        ],
+        "vehicles": [
+            {"id": v.id, "name": v.name, "type": v.vehicle_type, "capacity": v.capacity, "equipment": v.equipment, "status": v.status}
+            for v in db.query(Vehicle).all()
+        ],
+        "jobs": [
+            {
+                "id": j.id,
+                "client_name": j.client_name,
+                "zone": j.zone,
+                "job_type": j.job_type,
+                "start_minute": j.start_minute,
+                "duration_minutes": j.duration_minutes,
+                "assigned_team_id": j.assigned_team_id,
+                "required_vehicle_type": j.required_vehicle_type,
+                "required_equipment": j.required_equipment,
+                "status": j.status,
+            }
+            for j in jobs_q.all()
+        ],
     }
 
 
@@ -191,17 +222,24 @@ async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
         return None
 
     system_prompt = (
-        "You are an AI dispatcher for a gardening company. Convert the user's message into a JSON array of actions.\n"
-        "Allowed actions:\n"
+        "You are an intelligent AI dispatcher for a gardening/landscaping company. "
+        "Reason about ANY real-world situation (broken equipment, gas/fuel savings, client schedules, weather, worker swaps, partial restrictions) "
+        "and output a JSON array of actions to fix the schedule.\n"
+        "You can combine high-level actions AND universal low-level edits:\n"
         '- {"action": "sick_call", "worker_id": <int>}\n'
         '- {"action": "worker_active", "worker_id": <int>}\n'
         '- {"action": "team_delay", "team_id": <int>, "delay_minutes": <int>}\n'
         '- {"action": "vehicle_issue", "vehicle_id": <int>, "status": "maintenance"}\n'
-        '- {"action": "vehicle_restrict", "vehicle_id": <int>, "remove_equipment": ["mower_trailer"], "restrict_tag": "no_wheeled", "reason": <str>}  (use when a truck can still drive for hand-tool/hedging jobs, e.g. broken tailgate/door, but cannot haul mowers or wheeled gear)\n'
+        '- {"action": "vehicle_restrict", "vehicle_id": <int>, "remove_equipment": [<str>], "restrict_tag": "no_wheeled", "reason": <str>}\n'
+        '- {"action": "reassign_job", "job_id": <int>, "team_id": <int|null>, "start_minute": <int|null>, "notes": <str>}\n'
+        '- {"action": "update_job_constraints", "job_id": <int>, "window_start": <int|null>, "window_end": <int|null>, "required_vehicle_type": <str|null>, "required_equipment": <str|null>, "notes": <str>}\n'
+        '- {"action": "move_worker", "worker_id": <int>, "team_id": <int|null>, "status": "active"|"sick"|"off"}\n'
+        '- {"action": "assign_vehicle", "team_id": <int>, "vehicle_id": <int|null>, "status": "available"|"maintenance"}\n'
         '- {"action": "add_job", "client_name": <str>, "address": <str>, "zone": <str>, "job_type": <str>, "duration_minutes": <int>, "required_workers": <int>, "required_vehicle_type": "any"|"truck"|"van", "required_equipment": <str>, "required_skill": <str>, "recurrence": "none"|"weekly"|"biweekly"|"monthly"|"yearly", "building_type": <str>, "access_code": <str>, "client_present": <str>, "notes": <str>, "priority": "normal"|"high"|"vip"}\n'
         '- {"action": "rain_out"}\n'
         '- {"action": "undo"}\n'
         '- {"action": "rebalance"}\n'
+        '- {"action": "note", "message": "<brief explanation of what you changed and why>"}\n'
         f"Current state: {json.dumps(ctx)}\n"
         "Respond ONLY with a valid JSON array."
     )
@@ -243,7 +281,7 @@ async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
 
 async def process_dispatch_command(db: Session, text: str, target_date: str) -> dict:
     """Parse a natural-language dispatch command and execute the corresponding schedule updates."""
-    ctx = _build_context(db)
+    ctx = _build_context(db, target_date)
     parsed = await _llm_parse(text, ctx)
     mode = "llm"
     clarification = None
@@ -267,10 +305,25 @@ async def process_dispatch_command(db: Session, text: str, target_date: str) -> 
             "actions_taken": [],
         }
 
+    return execute_parsed_actions(db, parsed, target_date, mode=mode)
+
+
+def execute_parsed_actions(db: Session, parsed: list[dict], target_date: str, mode: str = "smart_parser") -> dict:
+    """Execute a list of high-level or universal low-level schedule actions with Undo snapshot support."""
     summaries: list[str] = []
+    needs_cascade = False
+    low_level_snap: str | None = None
+
+    def ensure_snap():
+        nonlocal low_level_snap
+        if low_level_snap is None:
+            low_level_snap = capture_snapshot(db)
+
     for act in parsed:
         kind = act.get("action")
-        if kind == "undo":
+        if kind == "note" and act.get("message"):
+            summaries.append(str(act["message"]))
+        elif kind == "undo":
             res = undo_last_change(db)
             summaries.append(res["summary"])
         elif kind == "rain_out":
@@ -280,11 +333,51 @@ async def process_dispatch_command(db: Session, text: str, target_date: str) -> 
             res = handle_sick_call(db, int(act["worker_id"]), target_date)
             summaries.append(res["summary"])
         elif kind == "worker_active" and act.get("worker_id"):
+            ensure_snap()
             w = db.query(Worker).filter(Worker.id == int(act["worker_id"])).first()
             if w:
                 w.status = "active"
-                db.commit()
                 summaries.append(f"Marked {w.name} as active.")
+        elif kind == "move_worker" and act.get("worker_id"):
+            ensure_snap()
+            w = db.query(Worker).filter(Worker.id == int(act["worker_id"])).first()
+            if w:
+                if "team_id" in act:
+                    w.team_id = int(act["team_id"]) if act["team_id"] else None
+                if act.get("status"):
+                    w.status = act["status"]
+                summaries.append(f"Updated {w.name} (team={w.team_id}, status={w.status}).")
+        elif kind == "assign_vehicle" and act.get("team_id"):
+            ensure_snap()
+            t = db.query(Team).filter(Team.id == int(act["team_id"])).first()
+            if t:
+                t.vehicle_id = int(act["vehicle_id"]) if act.get("vehicle_id") else None
+                if act.get("status") and t.vehicle:
+                    t.vehicle.status = act["status"]
+                needs_cascade = True
+                summaries.append(f"Updated vehicle for {t.name}.")
+        elif kind == "reassign_job" and act.get("job_id"):
+            ensure_snap()
+            j = db.query(Job).filter(Job.id == int(act["job_id"])).first()
+            if j:
+                if "team_id" in act:
+                    j.assigned_team_id = int(act["team_id"]) if act["team_id"] else None
+                    j.status = "scheduled" if j.assigned_team_id else "unassigned"
+                if act.get("start_minute") is not None:
+                    j.start_minute = int(act["start_minute"])
+                if act.get("notes"):
+                    j.notes = f"{j.notes} | {act['notes']}".strip(" |")
+                needs_cascade = True
+                summaries.append(f"Updated job {j.client_name}.")
+        elif kind == "update_job_constraints" and act.get("job_id"):
+            ensure_snap()
+            j = db.query(Job).filter(Job.id == int(act["job_id"])).first()
+            if j:
+                for field in ["window_start", "window_end", "required_vehicle_type", "required_equipment", "notes"]:
+                    if field in act and act[field] is not None:
+                        setattr(j, field, act[field])
+                needs_cascade = True
+                summaries.append(f"Updated constraints for {j.client_name}.")
         elif kind == "team_delay" and act.get("team_id"):
             res = handle_team_delay(db, int(act["team_id"]), int(act.get("delay_minutes", 30)), target_date)
             summaries.append(res["summary"])
@@ -332,9 +425,18 @@ async def process_dispatch_command(db: Session, text: str, target_date: str) -> 
             res = rebalance_schedule(db, target_date, reason="AI Dispatch rebalance")
             summaries.append(res["summary"])
 
+    if low_level_snap is not None:
+        db.flush()
+        if needs_cascade:
+            for t in db.query(Team).filter(Team.active.is_(True)).all():
+                _cascade_team_times(db, t, target_date, optimize_route=True)
+        db.add(EventLog(event_type="ai_dispatch", description=" | ".join(summaries) or "AI schedule update", details=low_level_snap))
+        db.commit()
+
     return {
         "ok": True,
         "mode": mode,
         "summary": " | ".join(summaries),
         "actions_taken": parsed,
+        "warnings": get_warnings(db, target_date),
     }
