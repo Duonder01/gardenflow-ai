@@ -831,6 +831,18 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
     today_str = date.today().isoformat()
     clients_imported = 0
     jobs_imported = 0
+    skipped_duplicates = 0
+
+    import json as _json
+    hash_row = db.query(AppSetting).filter(AppSetting.key == "imported_file_hashes").first()
+    seen_hashes: set[str] = set(_json.loads(hash_row.value)) if (hash_row and hash_row.value) else set()
+
+    def _is_duplicate_and_record(raw_csv: str) -> bool:
+        digest = hashlib.sha256(raw_csv.strip().encode("utf-8")).hexdigest()
+        if digest in seen_hashes:
+            return True
+        seen_hashes.add(digest)
+        return False
 
     def ensure_zone(zname: str) -> str:
         zn = (zname or "").strip() or "Central"
@@ -842,6 +854,9 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
 
     # 1. Import Jobber Clients CSV(s)
     for c_csv in client_texts:
+        if _is_duplicate_and_record(c_csv):
+            skipped_duplicates += 1
+            continue
         reader = csv.DictReader(io.StringIO(c_csv.strip()))
         for row in reader:
             cname = _pick_col(row, ["client name", "company name", "name"])
@@ -863,6 +878,9 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
 
     # 2. Import Jobber Jobs / Visits CSV(s)
     for j_csv in job_texts:
+        if _is_duplicate_and_record(j_csv):
+            skipped_duplicates += 1
+            continue
         reader = csv.DictReader(io.StringIO(j_csv.strip()))
         for row in reader:
             cname = _pick_col(row, ["client name", "client", "customer", "company name", "name"])
@@ -901,7 +919,8 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
             vtype = "truck" if jtype in ("mowing", "tree_work", "cleanup") else "any"
 
             _upsert_client(db, cname, addr or "TBD", zname, "", "", "", jtype, dur, 3, vtype, notes)
-            jc = geocode_place(addr) or geocode_place(zname)
+            # Only geocode active/future jobs so historical imports finish in < 2s
+            jc = (geocode_place(addr) or geocode_place(zname)) if not is_past else None
             db.add(
                 Job(
                     client_name=cname,
@@ -922,14 +941,22 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
             )
             jobs_imported += 1
 
-    db.add(EventLog(event_type="jobber_import", description=f"Imported {clients_imported} client(s) and {jobs_imported} job(s) from Jobber.", details=snap))
+    if hash_row:
+        hash_row.value = _json.dumps(sorted(seen_hashes))
+    else:
+        db.add(AppSetting(key="imported_file_hashes", value=_json.dumps(sorted(seen_hashes))))
+
+    db.add(EventLog(event_type="jobber_import", description=f"Imported {clients_imported} client(s) and {jobs_imported} job(s) from Jobber (skipped {skipped_duplicates} duplicate file(s)).", details=snap))
     db.commit()
-    rebalance_schedule(db, today_str, reason="Jobber import", snap="")
+    if jobs_imported > 0:
+        rebalance_schedule(db, today_str, reason="Jobber import", snap="")
+    dup_note = f" (disregarded {skipped_duplicates} duplicate file(s) already imported)" if skipped_duplicates else ""
     return {
         "ok": True,
         "clients_imported": clients_imported,
         "jobs_imported": jobs_imported,
-        "summary": f"Imported {clients_imported} client(s) and {jobs_imported} job(s) from Jobber into this account.",
+        "skipped_duplicates": skipped_duplicates,
+        "summary": f"Imported {clients_imported} client(s) and {jobs_imported} job(s) from Jobber{dup_note}.",
     }
 
 
@@ -1134,7 +1161,9 @@ def clear_company_data(db: Session = Depends(get_db)):
     db.query(Team).delete()
     db.query(Vehicle).delete()
     db.query(Zone).delete()
+    db.query(Client).delete()
     db.query(EventLog).delete()
+    db.query(AppSetting).filter(AppSetting.key == "imported_file_hashes").delete()
     db.commit()
     return {"ok": True, "message": "Cleared all data for fresh setup."}
 

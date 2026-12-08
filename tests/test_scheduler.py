@@ -518,5 +518,13 @@ def test_jobber_csv_import_clients_and_jobs(tmp_path):
         board = client.get(f"/api/board?target_date={today_str}").json()
         assert any(c["name"] == "Elena Moreau" and "8821" in c["access_code"] for c in board["clients"])
         assert any(j["client_name"] == "Elena Moreau" for j in board["jobs"])
+
+        # Re-importing the exact same files must disregard them as duplicates
+        res_dup = client.post("/api/import/jobber", json={"clients_csv": clients_csv, "jobs_csv": jobs_csv})
+        assert res_dup.status_code == 200
+        dup_data = res_dup.json()
+        assert dup_data["clients_imported"] == 0
+        assert dup_data["jobs_imported"] == 0
+        assert dup_data["skipped_duplicates"] == 2
     finally:
         app.dependency_overrides.clear()

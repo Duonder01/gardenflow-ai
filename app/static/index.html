@@ -759,11 +759,23 @@
           </label>
         </div>
         <div style="display:flex;justify-content:flex-end;margin-top:10px;">
-          <button class="primary" onclick="submitJobberImport()">📂 Import From Jobber</button>
+          <button id="jobber-import-btn" class="primary" onclick="submitJobberImport()">📂 Import From Jobber</button>
+        </div>
+        <div id="import-progress" style="display:none;margin-top:12px;">
+          <div style="font-size:0.82rem;color:var(--green-dark);font-weight:600;margin-bottom:4px;" id="import-progress-text">⏳ Importing files &amp; organizing schedule...</div>
+          <div style="width:100%;height:8px;background:#e5e7eb;border-radius:999px;overflow:hidden;">
+            <div id="import-progress-bar" style="width:35%;height:100%;background:var(--green);border-radius:999px;animation:gf-indeterminate 1.2s infinite ease-in-out;"></div>
+          </div>
         </div>
       </div>
     </div>
   </div>
+  <style>
+    @keyframes gf-indeterminate {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(300%); }
+    }
+  </style>
 
   <!-- Crew Routes Modal -->
   <div id="routes-modal" class="modal-backdrop">
@@ -1081,21 +1093,37 @@
     async function submitJobberImport() {
       const cFiles = [...(document.getElementById("jobber-clients-file").files || [])];
       const jFiles = [...(document.getElementById("jobber-jobs-file").files || [])];
-      const clients_csvs = (await Promise.all(cFiles.map(f => _readFileText(f)))).filter(Boolean);
-      const jobs_csvs = (await Promise.all(jFiles.map(f => _readFileText(f)))).filter(Boolean);
-      if (!clients_csvs.length && !jobs_csvs.length) {
+      if (!cFiles.length && !jFiles.length) {
         alert("Please select at least one Jobber CSV file.");
         return;
       }
-      const res = await api("/api/import/jobber", {
-        method: "POST",
-        body: JSON.stringify({ clients_csvs, jobs_csvs }),
-      });
-      document.getElementById("jobber-clients-file").value = "";
-      document.getElementById("jobber-jobs-file").value = "";
-      document.getElementById("bulk-modal").style.display = "none";
-      showAIResponse("📂 " + res.summary);
-      await loadBoard();
+      const btn = document.getElementById("jobber-import-btn");
+      const prog = document.getElementById("import-progress");
+      const progText = document.getElementById("import-progress-text");
+      btn.disabled = true;
+      btn.textContent = "Importing...";
+      prog.style.display = "block";
+      progText.textContent = `⏳ Reading & importing ${cFiles.length + jFiles.length} file(s)...`;
+
+      try {
+        const clients_csvs = (await Promise.all(cFiles.map(f => _readFileText(f)))).filter(Boolean);
+        const jobs_csvs = (await Promise.all(jFiles.map(f => _readFileText(f)))).filter(Boolean);
+        const res = await api("/api/import/jobber", {
+          method: "POST",
+          body: JSON.stringify({ clients_csvs, jobs_csvs }),
+        });
+        document.getElementById("jobber-clients-file").value = "";
+        document.getElementById("jobber-jobs-file").value = "";
+        document.getElementById("bulk-modal").style.display = "none";
+        showAIResponse("📂 " + res.summary);
+        await loadBoard();
+      } catch (e) {
+        alert("Import failed: " + e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "📂 Import From Jobber";
+        prog.style.display = "none";
+      }
     }
 
     function fillFromSavedClient(cid) {
