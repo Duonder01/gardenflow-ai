@@ -66,10 +66,17 @@ def get_team_packing_list(jobs: list[Job]) -> list[str]:
 _GEOCODE_CACHE: dict[str, tuple[float, float] | None] = {}
 
 
+_GENERIC_ZONES = {
+    "tbd", "central", "central (yard)", "main yard", "yard", "shop",
+    "downtown", "uptown", "midtown", "north", "south", "east", "west",
+    "northside", "southside", "eastside", "westside",
+}
+
+
 def geocode_place(query: str) -> tuple[float, float] | None:
-    """Resolve a real-world address or city/area name to (lat, lng) via OpenStreetMap Nominatim."""
+    """Resolve a real-world city, neighborhood, or address (e.g. Thornhill, Vaughan, North York) to (lat, lng)."""
     q = (query or "").strip()
-    if not q or q.lower() in ("tbd", "central", "central (yard)"):
+    if not q or q.lower() in _GENERIC_ZONES:
         return None
     key = q.lower()
     if key in _GEOCODE_CACHE:

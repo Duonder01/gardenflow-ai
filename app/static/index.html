@@ -463,11 +463,11 @@
           <button onclick="resetDemo()">✨ Load Sample Demo Instead</button>
         </div>
 
-        <h3 style="margin-top:16px;">1. Real Service Areas / Starting Locations</h3>
-        <div style="font-size:0.8rem;color:var(--muted);margin-bottom:6px;">Enter real cities, neighborhoods, or yard addresses so the AI knows where everything is.</div>
+        <h3 style="margin-top:16px;">1. Service Areas / Locations</h3>
+        <div style="font-size:0.8rem;color:var(--muted);margin-bottom:6px;">Enter the neighborhoods, towns, or areas you work in (no house addresses needed).</div>
         <div id="setup-zones" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;"></div>
         <div style="display:flex;gap:8px;margin-bottom:10px;">
-          <input id="setup-zone-input" placeholder="e.g. North Austin, TX or 1200 Main St, Austin, TX..." style="flex:1;padding:7px;border:1px solid var(--border);border-radius:7px;" onkeydown="if(event.key==='Enter') addSetupZoneFromInput()" />
+          <input id="setup-zone-input" placeholder="e.g. Thornhill, Vaughan, North York, Downtown..." style="flex:1;padding:7px;border:1px solid var(--border);border-radius:7px;" onkeydown="if(event.key==='Enter') addSetupZoneFromInput()" />
           <button class="small" onclick="addSetupZoneFromInput()">+ Add Location</button>
         </div>
 
