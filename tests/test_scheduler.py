@@ -107,27 +107,45 @@ def test_ai_fallback_parser_handles_sick_and_delay(db):
     assert bravo.delay_minutes == 45
 
 
-def test_server_side_auth_enforced_when_password_set(monkeypatch):
+def test_server_side_auth_enforced_when_password_set(tmp_path, monkeypatch):
     monkeypatch.setenv("APP_PASSWORD", "dad123")
-    monkeypatch.setenv("APP_EMAIL", "dad@gardenflow.com")
+    monkeypatch.setenv("RESET_CODE", "recover-999")
+    monkeypatch.delenv("APP_EMAIL", raising=False)
+    from app.database import get_db
     from app.main import app
 
-    client = TestClient(app)
-    r = client.get("/api/board")
-    assert r.status_code == 401
+    db_file = tmp_path / "auth.db"
+    eng = create_engine(f"sqlite:///{db_file}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=eng)
+    TestSession = sessionmaker(bind=eng)
 
-    r_no_email = client.post("/api/auth/verify", json={"email": "", "password": "dad123"})
-    assert r_no_email.status_code == 400
+    def override_get_db():
+        s = TestSession()
+        try:
+            yield s
+        finally:
+            s.close()
 
-    r_bad_email = client.post("/api/auth/verify", json={"email": "stranger@test.com", "password": "dad123"})
-    assert r_bad_email.status_code == 401
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        client = TestClient(app)
+        assert client.get("/api/board").status_code == 401
+        assert client.post("/api/auth/verify", json={"email": "", "password": "dad123"}).status_code == 400
+        assert client.post("/api/auth/verify", json={"email": "dad@gardenflow.com", "password": "wrong"}).status_code == 401
 
-    r_bad = client.post("/api/auth/verify", json={"email": "dad@gardenflow.com", "password": "wrong"})
-    assert r_bad.status_code == 401
+        # First valid login locks the account to dad@gardenflow.com
+        assert client.post("/api/auth/verify", json={"email": "dad@gardenflow.com", "password": "dad123"}).status_code == 200
+        assert client.get("/api/board").status_code == 200
 
-    r_ok = client.post("/api/auth/verify", json={"email": "dad@gardenflow.com", "password": "dad123"})
-    assert r_ok.status_code == 200
-    assert client.get("/api/board").status_code == 200
+        # Logging out and trying a DIFFERENT email with the same password must fail
+        client.post("/api/auth/logout")
+        assert client.post("/api/auth/verify", json={"email": "other@gardenflow.com", "password": "dad123"}).status_code == 401
+
+        # Recovery reset unlocks it for a new email
+        assert client.post("/api/auth/reset-email", json={"recovery_code": "recover-999"}).status_code == 200
+        assert client.post("/api/auth/verify", json={"email": "other@gardenflow.com", "password": "dad123"}).status_code == 200
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_route_optimization_clusters_zones_without_backtracking(db):

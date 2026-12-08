@@ -4,6 +4,13 @@ from sqlalchemy.orm import relationship
 from app.database import Base
 
 
+class AppSetting(Base):
+    __tablename__ = "app_settings"
+
+    key = Column(String(80), primary_key=True)
+    value = Column(Text, default="")
+
+
 class Zone(Base):
     __tablename__ = "zones"
 

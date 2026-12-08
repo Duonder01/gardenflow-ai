@@ -722,8 +722,16 @@
         <label id="gum-wrap" class="full" style="display:none;">Gumroad License Key <input id="auth-gum" placeholder="XXXXXXXX-XXXXXXXX-..." /></label>
       </div>
       <div id="auth-err" style="color:var(--red);font-size:0.82rem;margin-top:6px;"></div>
-      <div style="display:flex;justify-content:flex-end;margin-top:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;">
+        <a href="#" style="font-size:0.78rem;color:var(--muted);" onclick="event.preventDefault(); toggleForgotBox();">Forgot password / Change email?</a>
         <button class="primary" onclick="verifyAuth()">Unlock</button>
+      </div>
+      <div id="forgot-box" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);font-size:0.8rem;color:var(--muted);">
+        To reset your locked email, enter your <strong>SESSION_SECRET</strong> (or <strong>RESET_CODE</strong>) from Render Environment Variables. To reset your password, update <code>APP_PASSWORD</code> in Render.
+        <div style="display:flex;gap:6px;margin-top:8px;">
+          <input id="recovery-code" type="password" placeholder="Recovery code / SESSION_SECRET" style="flex:1;padding:6px 8px;border:1px solid var(--border);border-radius:6px;" />
+          <button class="small" onclick="submitRecoveryReset()">Reset Email</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1350,6 +1358,27 @@
         document.getElementById("auth-modal").style.display = "none";
         await loadBoard();
       } catch (e) {
+        document.getElementById("auth-err").textContent = e.message;
+      }
+    }
+
+    function toggleForgotBox() {
+      const box = document.getElementById("forgot-box");
+      box.style.display = box.style.display === "none" ? "block" : "none";
+    }
+
+    async function submitRecoveryReset() {
+      const code = document.getElementById("recovery-code").value;
+      try {
+        const res = await api("/api/auth/reset-email", {
+          method: "POST",
+          body: JSON.stringify({ recovery_code: code }),
+        });
+        document.getElementById("auth-err").style.color = "var(--green-dark)";
+        document.getElementById("auth-err").textContent = res.message;
+        document.getElementById("forgot-box").style.display = "none";
+      } catch (e) {
+        document.getElementById("auth-err").style.color = "var(--red)";
         document.getElementById("auth-err").textContent = e.message;
       }
     }

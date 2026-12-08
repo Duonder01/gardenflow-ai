@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from app.ai_dispatch import process_dispatch_command
 from app.database import Base, engine, ensure_schema_migrations, get_db, SessionLocal
 from app.gumroad import verify_gumroad_license
-from app.models import EventLog, Job, Team, Vehicle, Worker, Zone
+from app.models import AppSetting, EventLog, Job, Team, Vehicle, Worker, Zone
 from app.scheduler import (
     capture_snapshot,
     create_job_with_recurrence,
@@ -137,6 +137,10 @@ class AuthCheckIn(BaseModel):
     license_key: Optional[str] = ""
 
 
+class ResetEmailIn(BaseModel):
+    recovery_code: str
+
+
 class SetupVehicleIn(BaseModel):
     name: str
     vehicle_type: str = "truck"
@@ -207,14 +211,11 @@ def auth_config(gf_session: Optional[str] = Cookie(default=None)):
 
 
 @app.post("/api/auth/verify")
-async def auth_verify(body: AuthCheckIn, response: Response):
+async def auth_verify(body: AuthCheckIn, response: Response, db: Session = Depends(get_db)):
     email = (body.email or "").strip().lower()
     if _auth_enabled():
         if "@" not in email or "." not in email.split("@")[-1]:
             raise HTTPException(status_code=400, detail="Please enter a valid email address")
-        expected_email = os.getenv("APP_EMAIL", "").strip().lower()
-        if expected_email and email != expected_email:
-            raise HTTPException(status_code=401, detail="Invalid email address")
 
     expected_pw = os.getenv("APP_PASSWORD", "").strip()
     if expected_pw and (body.password or "").strip() != expected_pw:
@@ -222,6 +223,22 @@ async def auth_verify(body: AuthCheckIn, response: Response):
     gum = await verify_gumroad_license(body.license_key or "")
     if not gum["valid"]:
         raise HTTPException(status_code=403, detail=gum.get("message", "License invalid"))
+
+    if _auth_enabled():
+        env_email = os.getenv("APP_EMAIL", "").strip().lower()
+        owner_row = db.query(AppSetting).filter(AppSetting.key == "owner_email").first()
+        locked_email = env_email or (owner_row.value.strip().lower() if owner_row and owner_row.value else "")
+        if locked_email and email != locked_email:
+            raise HTTPException(
+                status_code=401,
+                detail="This account is locked to a different email. Use 'Forgot password / Change email' to reset.",
+            )
+        if not env_email and not locked_email:
+            if owner_row:
+                owner_row.value = email
+            else:
+                db.add(AppSetting(key="owner_email", value=email))
+            db.commit()
 
     response.set_cookie(
         key="gf_session",
@@ -231,6 +248,23 @@ async def auth_verify(body: AuthCheckIn, response: Response):
         max_age=60 * 60 * 24 * 7,
     )
     return {"authenticated": True, "email": email, "mode": gum["mode"]}
+
+
+@app.post("/api/auth/reset-email")
+def reset_registered_email(body: ResetEmailIn, response: Response, db: Session = Depends(get_db)):
+    """Clear the locked owner_email using RESET_CODE or SESSION_SECRET from Render env vars."""
+    code = (body.recovery_code or "").strip()
+    valid_codes = [
+        c for c in [os.getenv("RESET_CODE", "").strip(), os.getenv("SESSION_SECRET", "").strip()] if c
+    ]
+    if not valid_codes or not any(hmac.compare_digest(code, vc) for vc in valid_codes):
+        raise HTTPException(status_code=403, detail="Invalid recovery code.")
+    owner_row = db.query(AppSetting).filter(AppSetting.key == "owner_email").first()
+    if owner_row:
+        db.delete(owner_row)
+        db.commit()
+    response.delete_cookie("gf_session")
+    return {"ok": True, "message": "Registered email cleared. You can now log in with a new email."}
 
 
 @app.post("/api/auth/logout")
