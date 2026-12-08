@@ -1256,6 +1256,13 @@ def delete_zone(name: str, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
+@app.post("/api/cleanup/locations", dependencies=[Depends(require_auth)])
+async def cleanup_locations(db: Session = Depends(get_db)):
+    """Inspect all zones/locations, fix typos, move accidental street addresses out of zones, and merge duplicates."""
+    from app.ai_dispatch import run_location_cleanup
+    return await run_location_cleanup(db)
+
+
 @app.post("/api/company/clear", dependencies=[Depends(require_auth)])
 def clear_company_data(db: Session = Depends(get_db)):
     """Wipe all teams, workers, vehicles, zones, and jobs so the First-Time Setup Wizard opens."""

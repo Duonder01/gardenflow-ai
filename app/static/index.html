@@ -532,7 +532,11 @@
       <div class="panel">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
           <h3 style="margin:0;">👥 Today's Crew Roster (Click any worker to toggle Active / Sick)</h3>
-          <button class="primary small" onclick="autoFormTeams()">⚡ Auto-Form Today's Teams</button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <input id="new-team-name" placeholder="New team name..." style="padding:5px 8px;border:1px solid var(--border);border-radius:7px;font-size:0.82rem;" onkeydown="if(event.key==='Enter') quickAddTeam()" />
+            <button class="small" onclick="quickAddTeam()">+ Add Team</button>
+            <button class="primary small" onclick="autoFormTeams()">⚡ Auto-Form Today's Teams</button>
+          </div>
         </div>
         <div id="crews-manage-grid" class="teams-grid"></div>
         <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
@@ -549,7 +553,10 @@
       </div>
 
       <div class="panel">
-        <h3>📍 Service Zones / Areas</h3>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <h3 style="margin:0;">📍 Service Zones / Areas</h3>
+          <button class="small" onclick="aiCleanupLocations()">🧹 AI Clean Up Locations &amp; Typos</button>
+        </div>
         <div id="zones-list" class="crew-list" style="margin-bottom:10px;"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
           <input id="new-zone-name" placeholder="Add new zone/neighborhood..." style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" onkeydown="if(event.key==='Enter') quickAddZone()" />
@@ -1671,6 +1678,25 @@
     async function autoFormTeams() {
       const res = await api(`/api/teams/auto-form?target_date=${currentDate()}`, { method: "POST" });
       showAIResponse("⚡ " + res.summary, !res.ok);
+      await loadBoard();
+    }
+
+    async function quickAddTeam() {
+      const inp = document.getElementById("new-team-name");
+      const name = inp.value.trim();
+      if (!name) return;
+      const defaultZone = (boardData && boardData.zones && boardData.zones[0]) ? boardData.zones[0] : "Central";
+      await api("/api/teams", {
+        method: "POST",
+        body: JSON.stringify({ name, home_zone: defaultZone }),
+      });
+      inp.value = "";
+      await loadBoard();
+    }
+
+    async function aiCleanupLocations() {
+      const res = await api("/api/cleanup/locations", { method: "POST" });
+      showAIResponse("🧹 " + res.summary);
       await loadBoard();
     }
 

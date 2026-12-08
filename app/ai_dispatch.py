@@ -149,6 +149,9 @@ def _fallback_parse(text: str, ctx: dict, target_date: str = "") -> tuple[list[d
     if any(k in lower for k in ["rain out", "rain-out", "rained out", "rainout"]):
         return [{"action": "rain_out"}], None
 
+    if any(k in lower for k in ["clean up", "cleanup", "fix typos", "fix locations", "clean locations"]):
+        return [{"action": "cleanup_locations"}], None
+
     # 0. Check for date-specific partial availability (e.g. "John can only work until 13:30 on Dec 12th")
     until_m = re.search(r"(?:until|leave(?:s)?\s+at|off\s+at)\s+(\d{1,2}(?::\d{2})?)\s*(am|pm)?", lower)
     from_m = re.search(r"(?:from|start(?:s)?\s+at|available\s+after)\s+(\d{1,2}(?::\d{2})?)\s*(am|pm)?", lower)
@@ -319,6 +322,7 @@ async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
         '- {"action": "set_team_start", "team_id": <int>, "start_zone": <str>}\n'
         '- {"action": "update_settings", "work_start": <int>, "work_end": <int>, "break_buffer": <int>}\n'
         '- {"action": "auto_form_teams"}\n'
+        '- {"action": "cleanup_locations"}  (use to fix typos in locations/zones, merge duplicates, or move street addresses out of zone names)\n'
         '- {"action": "rain_out"}\n'
         '- {"action": "undo"}\n'
         '- {"action": "rebalance"}\n'
@@ -395,10 +399,10 @@ async def process_dispatch_command(db: Session, text: str, target_date: str) -> 
             "actions_taken": [],
         }
 
-    return execute_parsed_actions(db, parsed, target_date, mode=mode)
+    return await execute_parsed_actions(db, parsed, target_date, mode=mode)
 
 
-def execute_parsed_actions(db: Session, parsed: list[dict], target_date: str, mode: str = "smart_parser") -> dict:
+async def execute_parsed_actions(db: Session, parsed: list[dict], target_date: str, mode: str = "smart_parser") -> dict:
     """Execute a list of high-level or universal low-level schedule actions with Undo snapshot support."""
     summaries: list[str] = []
     needs_cascade = False
@@ -543,6 +547,9 @@ def execute_parsed_actions(db: Session, parsed: list[dict], target_date: str, mo
         elif kind == "auto_form_teams":
             res = auto_form_daily_teams(db, target_date)
             summaries.append(res["summary"])
+        elif kind == "cleanup_locations":
+            res = await run_location_cleanup(db)
+            summaries.append(res["summary"])
         elif kind == "set_team_start" and act.get("team_id"):
             ensure_snap()
             t = db.query(Team).filter(Team.id == int(act["team_id"])).first()
@@ -580,3 +587,102 @@ def execute_parsed_actions(db: Session, parsed: list[dict], target_date: str, mo
         "actions_taken": parsed,
         "warnings": get_warnings(db, target_date),
     }
+
+
+async def run_location_cleanup(db: Session) -> dict:
+    """
+    Use Gemini (if configured) + deterministic rules to clean up Zones/Locations:
+    - Fixes obvious typos (e.g. 'Thornhil' -> 'Thornhill', 'Vaughn' -> 'Vaughan')
+    - Flags/moves accidental street addresses (e.g. '142 Oakwood Ave') out of Zone names
+    - Merges duplicate casing/whitespace zones across Zones, Teams, Clients, and Jobs.
+    """
+    from app.scheduler import geocode_place
+
+    zones = db.query(Zone).order_by(Zone.id.asc()).all()
+    zone_names = [z.name for z in zones]
+    if not zone_names:
+        return {"ok": True, "changes": 0, "summary": "No locations to clean up."}
+
+    mapping: dict[str, str] = {}
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if gemini_key:
+        try:
+            prompt = (
+                "Clean up these gardening company service area / city names. "
+                "Fix spelling typos (e.g. Thornhil -> Thornhill, Vaughn -> Vaughan, North Yrok -> North York), "
+                "standardize capitalization, merge duplicates, and if an entry is actually a street address "
+                "(starts with a house number like '142 Oak St'), map it to 'REMOVE_ADDRESS' or the city name if obvious.\n"
+                f"Input list: {json.dumps(zone_names)}\n"
+                "Return ONLY a JSON object mapping each original string to its cleaned string."
+            )
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_key}"
+                resp = await client.post(
+                    url,
+                    json={
+                        "contents": [{"parts": [{"text": prompt}]}],
+                        "generationConfig": {"responseMimeType": "application/json"},
+                    },
+                )
+                if resp.status_code == 200:
+                    raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                    parsed_map = json.loads(raw)
+                    if isinstance(parsed_map, dict):
+                        mapping = {str(k): str(v).strip() for k, v in parsed_map.items()}
+        except Exception:
+            mapping = {}
+
+    # Deterministic fallback / safety cleanup
+    common_typos = {
+        "thornhil": "Thornhill",
+        "vaughn": "Vaughan",
+        "vaugham": "Vaughan",
+        "north yrok": "North York",
+        "downton": "Downtown",
+        "richmond hil": "Richmond Hill",
+        "markam": "Markham",
+    }
+    for zn in zone_names:
+        if zn not in mapping:
+            low = " ".join(zn.strip().split()).lower()
+            if re.match(r"^\d+\s+", low):
+                mapping[zn] = "REMOVE_ADDRESS"
+            elif low in common_typos:
+                mapping[zn] = common_typos[low]
+            else:
+                mapping[zn] = " ".join(zn.strip().split()).title()
+
+    changes = 0
+    for old_name, new_name in mapping.items():
+        if old_name == new_name:
+            continue
+        changes += 1
+        target = "Central" if new_name == "REMOVE_ADDRESS" or not new_name else new_name
+        for t in db.query(Team).filter(Team.home_zone == old_name).all():
+            t.home_zone = target
+        for c in db.query(Client).filter(Client.zone == old_name).all():
+            if new_name == "REMOVE_ADDRESS" and (not c.address or c.address == "TBD"):
+                c.address = old_name
+            c.zone = target
+        for j in db.query(Job).filter(Job.zone == old_name).all():
+            if new_name == "REMOVE_ADDRESS" and (not j.address or j.address == "TBD"):
+                j.address = old_name
+            j.zone = target
+
+        old_z = db.query(Zone).filter(Zone.name == old_name).first()
+        if new_name == "REMOVE_ADDRESS":
+            if old_z:
+                db.delete(old_z)
+        else:
+            existing_target = db.query(Zone).filter(Zone.name == target).first()
+            if existing_target and old_z and existing_target.id != old_z.id:
+                db.delete(old_z)
+            elif old_z:
+                old_z.name = target
+                zc = geocode_place(target)
+                if zc:
+                    old_z.lat, old_z.lng = zc
+
+    db.add(EventLog(event_type="cleanup", description=f"Cleaned up locations ({changes} update(s))."))
+    db.commit()
+    return {"ok": True, "changes": changes, "summary": f"Cleaned up locations ({changes} fix(es) applied)."}

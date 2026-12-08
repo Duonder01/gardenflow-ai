@@ -354,16 +354,18 @@ def test_universal_ai_primitives_and_undo(db):
     bravo = db.query(Team).filter(Team.name == "Team Bravo").first()
     jake = db.query(Worker).filter(Worker.name.like("Jake%")).first()
 
-    res = execute_parsed_actions(
-        db,
-        [
-            {"action": "reassign_job", "job_id": henderson.id, "team_id": bravo.id, "notes": "Save gas on return trip"},
-            {"action": "update_job_constraints", "job_id": henderson.id, "window_start": 720},
-            {"action": "move_worker", "worker_id": jake.id, "team_id": bravo.id},
-            {"action": "note", "message": "Moved Mrs. Henderson and Jake to Team Bravo to reduce driving."},
-        ],
-        "2026-12-07",
-        mode="llm",
+    res = asyncio.run(
+        execute_parsed_actions(
+            db,
+            [
+                {"action": "reassign_job", "job_id": henderson.id, "team_id": bravo.id, "notes": "Save gas on return trip"},
+                {"action": "update_job_constraints", "job_id": henderson.id, "window_start": 720},
+                {"action": "move_worker", "worker_id": jake.id, "team_id": bravo.id},
+                {"action": "note", "message": "Moved Mrs. Henderson and Jake to Team Bravo to reduce driving."},
+            ],
+            "2026-12-07",
+            mode="llm",
+        )
     )
     assert res["ok"] is True
     db.refresh(henderson)
@@ -534,3 +536,28 @@ def test_jobber_csv_import_clients_and_jobs(tmp_path):
         assert plan_res.json()["created"] == 1
     finally:
         app.dependency_overrides.clear()
+
+
+def test_add_team_after_setup_and_ai_location_cleanup(db):
+    from app.ai_dispatch import run_location_cleanup
+    from app.models import Zone
+
+    # Add a typo zone and an accidental street address as a zone
+    db.add(Zone(name="Thornhil"))
+    db.add(Zone(name="142 Oak St"))
+    db.add(Job(client_name="Typo Client", address="TBD", zone="142 Oak St", job_type="mowing", scheduled_date="2026-12-07", status="unassigned"))
+    db.commit()
+
+    res = asyncio.run(run_location_cleanup(db))
+    assert res["ok"] is True
+    assert res["changes"] >= 2
+
+    z_names = {z.name for z in db.query(Zone).all()}
+    assert "Thornhill" in z_names
+    assert "Thornhil" not in z_names
+    assert "142 Oak St" not in z_names
+
+    # Verify the street address was moved into Job.address
+    j = db.query(Job).filter(Job.client_name == "Typo Client").first()
+    assert j.address == "142 Oak St"
+    assert j.zone == "Central"
