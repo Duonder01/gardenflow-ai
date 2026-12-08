@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from app.ai_dispatch import process_dispatch_command
 from app.database import Base, engine, ensure_schema_migrations, get_db, SessionLocal
 from app.gumroad import verify_gumroad_license
-from app.models import AppSetting, EventLog, Job, Team, Vehicle, Worker, Zone
+from app.models import AppSetting, EventLog, Job, Team, Vehicle, Worker, WorkerAvailability, Zone
 from app.scheduler import (
     auto_form_daily_teams,
     capture_snapshot,
@@ -315,6 +315,22 @@ def get_board(target_date: Optional[str] = None, db: Session = Depends(get_db)):
     if not all_zones:
         all_zones = ["Central"]
 
+    avails = {
+        a.worker_id: a
+        for a in db.query(WorkerAvailability).filter(WorkerAvailability.date == d).all()
+    }
+
+    def avail_str(wid: int) -> str:
+        a = avails.get(wid)
+        if not a:
+            return ""
+        parts = []
+        if a.available_from is not None:
+            parts.append(f"from {fmt_time(a.available_from)}")
+        if a.available_until is not None:
+            parts.append(f"until {fmt_time(a.available_until)}")
+        return " ".join(parts) or a.note
+
     ws, we, bb, _ = get_schedule_settings(db)
     return {
         "date": d,
@@ -351,6 +367,7 @@ def get_board(target_date: Optional[str] = None, db: Session = Depends(get_db)):
                         "can_drive": w.can_drive,
                         "status": w.status,
                         "team_id": w.team_id,
+                        "availability": avail_str(w.id),
                     }
                     for w in t.workers
                 ],

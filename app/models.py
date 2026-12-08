@@ -59,6 +59,20 @@ class Worker(Base):
     team_id = Column(Integer, ForeignKey("teams.id"), nullable=True)
 
     team = relationship("Team", back_populates="workers")
+    availabilities = relationship("WorkerAvailability", back_populates="worker", cascade="all, delete-orphan")
+
+
+class WorkerAvailability(Base):
+    __tablename__ = "worker_availabilities"
+
+    id = Column(Integer, primary_key=True, index=True)
+    worker_id = Column(Integer, ForeignKey("workers.id"), nullable=False)
+    date = Column(String(20), nullable=False)  # YYYY-MM-DD
+    available_from = Column(Integer, nullable=True)   # minutes from 00:00
+    available_until = Column(Integer, nullable=True)  # minutes from 00:00
+    note = Column(String(200), default="")
+
+    worker = relationship("Worker", back_populates="availabilities")
 
 
 class Job(Base):

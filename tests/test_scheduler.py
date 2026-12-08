@@ -402,3 +402,29 @@ def test_dynamic_daily_teams_and_real_coords_routing(db):
         active_w = [w for w in t.workers if w.status == "active"]
         assert len(active_w) >= 1
         assert any(w.can_drive for w in active_w)
+
+
+def test_future_worker_availability_and_nearby_only_borrowing(db):
+    from app.models import WorkerAvailability
+    from app.scheduler import create_job_with_recurrence
+
+    # 1. Future availability: "Carlos can only work until 13:30 on Dec 12th"
+    res = asyncio.run(
+        process_dispatch_command(db, "Carlos can only work until 13:30 on Dec 12th", "2026-12-07")
+    )
+    assert res["ok"] is True
+    carlos = db.query(Worker).filter(Worker.name.like("Carlos%")).first()
+    av = db.query(WorkerAvailability).filter(WorkerAvailability.worker_id == carlos.id, WorkerAvailability.date == "2026-12-12").first()
+    assert av is not None
+    assert av.available_until == 13 * 60 + 30  # 810
+
+    # 2. Nearby-only borrowing: Team Alpha (Oakwood) vs Team Bravo (Riverside, >20m away)
+    # Remove floater Mateo so only Team Bravo could possibly donate
+    mateo = db.query(Worker).filter(Worker.name.like("Mateo%")).first()
+    mateo.status = "off"
+    db.commit()
+
+    jake = db.query(Worker).filter(Worker.name.like("Jake%")).first()
+    sick_res = handle_sick_call(db, jake.id, "2026-12-07")
+    # Should NOT borrow from far-away Team Bravo
+    assert "Borrowed nearby worker" not in sick_res["summary"]

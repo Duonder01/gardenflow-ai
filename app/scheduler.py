@@ -6,7 +6,7 @@ import math
 from datetime import date, timedelta
 import httpx
 from sqlalchemy.orm import Session
-from app.models import AppSetting, EventLog, Job, Team, Vehicle, Worker, Zone
+from app.models import AppSetting, EventLog, Job, Team, Vehicle, Worker, WorkerAvailability, Zone
 
 WORK_START = 8 * 60            # Default 8:00 AM (480)
 WORK_END = 17 * 60             # Default 5:00 PM (1020)
@@ -160,6 +160,32 @@ def active_workers(team: Team) -> list[Worker]:
     return [w for w in team.workers if w.status == "active"]
 
 
+def worker_available_for_window(
+    db: Session,
+    worker: Worker,
+    target_date: str,
+    start_min: int | None = None,
+    end_min: int | None = None,
+) -> bool:
+    """Check if a worker is active and within any date-specific availability window."""
+    if worker.status != "active":
+        return False
+    avail = (
+        db.query(WorkerAvailability)
+        .filter(WorkerAvailability.worker_id == worker.id, WorkerAvailability.date == target_date)
+        .first()
+    )
+    if not avail:
+        return True
+    if avail.available_from is not None and start_min is not None and start_min < avail.available_from:
+        return False
+    if avail.available_until is not None and end_min is not None and end_min > avail.available_until:
+        return False
+    if avail.available_until is not None and avail.available_from is not None and avail.available_until <= avail.available_from:
+        return False
+    return True
+
+
 def has_driver(team: Team) -> bool:
     return any(w.can_drive for w in active_workers(team))
 
@@ -211,7 +237,7 @@ def has_skill(team: Team, required_skill: str) -> bool:
     return False
 
 
-def can_team_do_job(team: Team, job: Job) -> tuple[bool, str]:
+def can_team_do_job(team: Team, job: Job, db: Session | None = None, cand_start: int | None = None) -> tuple[bool, str]:
     if not team.active:
         return False, "Team is inactive"
     if not team.vehicle or team.vehicle.status != "available":
@@ -222,12 +248,18 @@ def can_team_do_job(team: Team, job: Job) -> tuple[bool, str]:
     if not ok_v:
         return False, why_v
     workers = active_workers(team)
-    if not has_driver(team):
-        return False, "No active driver on team"
+    if db is not None:
+        s_min = cand_start if cand_start is not None else job.start_minute
+        e_min = (s_min + job.duration_minutes) if s_min is not None else None
+        workers = [w for w in workers if worker_available_for_window(db, w, job.scheduled_date, s_min, e_min)]
+    if not any(w.can_drive for w in workers):
+        return False, "No active driver available for this time"
     if len(workers) < job.required_workers:
-        return False, f"Needs {job.required_workers} workers, only {len(workers)} active"
-    if not has_skill(team, job.required_skill):
-        return False, f"No active worker with skill: {job.required_skill}"
+        return False, f"Needs {job.required_workers} available workers, only {len(workers)} available"
+    if job.required_skill:
+        req = job.required_skill.strip().lower()
+        if not any(req in {s.strip().lower() for s in (w.skills or "").split(",") if s.strip()} for w in workers):
+            return False, f"No available worker with skill: {job.required_skill}"
     return True, "OK"
 
 
@@ -463,7 +495,7 @@ def get_warnings(db: Session, target_date: str) -> list[dict]:
                 "message": f"Unassigned job: {job.client_name} ({job.job_type}, needs {job.required_workers} workers, vehicle: {job.required_vehicle_type}).",
             })
         elif job.team:
-            ok, reason = can_team_do_job(job.team, job)
+            ok, reason = can_team_do_job(job.team, job, db=db)
             if not ok:
                 warnings.append({
                     "level": "critical",
@@ -495,7 +527,7 @@ def rebalance_schedule(db: Session, target_date: str, reason: str = "Manual reba
         if job.status == "completed":
             continue
         if job.assigned_team_id is not None and job.team is not None:
-            ok, why = can_team_do_job(job.team, job)
+            ok, why = can_team_do_job(job.team, job, db=db)
             if not ok:
                 old_team = job.team.name
                 job.assigned_team_id = None
@@ -538,10 +570,6 @@ def rebalance_schedule(db: Session, target_date: str, reason: str = "Manual reba
         best_start = work_start
 
         for team in teams:
-            ok, _ = can_team_do_job(team, job)
-            if not ok:
-                continue
-
             last_zone = team_last_zone.get(team.id, team.home_zone)
             has_existing = team_cursor[team.id] > work_start + (team.delay_minutes or 0)
             if not has_existing and (job.zone or "").lower() == (last_zone or "").lower():
@@ -551,6 +579,9 @@ def rebalance_schedule(db: Session, target_date: str, reason: str = "Manual reba
             cand_start = max(team_cursor[team.id] + travel, work_start + (team.delay_minutes or 0))
             if job.window_start is not None:
                 cand_start = max(cand_start, job.window_start)
+            ok, _ = can_team_do_job(team, job, db=db, cand_start=cand_start)
+            if not ok:
+                continue
             cand_end = cand_start + job.duration_minutes
 
             overtime_penalty = max(0, cand_end - eff_end) * 10
@@ -595,7 +626,7 @@ def rebalance_schedule(db: Session, target_date: str, reason: str = "Manual reba
 
 
 def handle_sick_call(db: Session, worker_id: int, target_date: str) -> dict:
-    """Mark a worker sick, pull in a floater if needed, and rebalance affected jobs."""
+    """Mark a worker sick, pull in a floater or nearby spare worker if realistic, and rebalance affected jobs."""
     snap = capture_snapshot(db)
     worker = db.query(Worker).filter(Worker.id == worker_id).first()
     if not worker:
@@ -622,6 +653,31 @@ def handle_sick_call(db: Session, worker_id: int, target_date: str) -> dict:
         if chosen_floater:
             chosen_floater.team_id = affected_team.id
             actions.append(f"Assigned backup floater {chosen_floater.name} to {affected_team.name}.")
+        else:
+            # Only borrow from a NEARBY team (<= 20 min) if that donor team keeps enough hands & a driver
+            aff_coords = _zone_coords(db, affected_team.home_zone)
+            other_teams = db.query(Team).filter(Team.active.is_(True), Team.id != affected_team.id).all()
+            for donor in other_teams:
+                donor_coords = _zone_coords(db, donor.home_zone)
+                if travel_minutes(affected_team.home_zone, donor.home_zone, aff_coords, donor_coords) > 20:
+                    continue
+                donor_active = active_workers(donor)
+                donor_jobs = [j for j in donor.jobs if j.scheduled_date == target_date and j.status != "completed"]
+                min_needed = max([j.required_workers for j in donor_jobs], default=1)
+                if len(donor_active) <= min_needed:
+                    continue
+                donor_drivers = [w for w in donor_active if w.can_drive]
+                if needs_driver and len(donor_drivers) >= 2:
+                    borrowed = donor_drivers[-1]
+                elif not needs_driver:
+                    non_d = [w for w in donor_active if not w.can_drive]
+                    borrowed = non_d[-1] if non_d else (donor_drivers[-1] if len(donor_drivers) >= 2 else None)
+                else:
+                    borrowed = None
+                if borrowed:
+                    borrowed.team_id = affected_team.id
+                    actions.append(f"Borrowed nearby worker {borrowed.name} from {donor.name} (kept {donor.name} staffed).")
+                    break
 
     db.flush()
     rebal = rebalance_schedule(db, target_date, reason=f"Sick call ({worker.name})", snap=snap)

@@ -6,7 +6,8 @@ import re
 import httpx
 from sqlalchemy.orm import Session
 
-from app.models import Job, Team, Vehicle, Worker, Zone
+from datetime import date, datetime
+from app.models import EventLog, Job, Team, Vehicle, Worker, WorkerAvailability, Zone
 from app.scheduler import (
     _cascade_team_times,
     capture_snapshot,
@@ -81,7 +82,37 @@ def _match_workers(lower: str, workers: list[dict]) -> tuple[list[dict], list[st
     return matched, ambiguous
 
 
-def _fallback_parse(text: str, ctx: dict) -> tuple[list[dict], str | None]:
+def _parse_time_to_min(hhmm: str, ampm: str = "") -> int:
+    parts = hhmm.split(":")
+    h = int(parts[0])
+    m = int(parts[1]) if len(parts) > 1 else 0
+    ap = ampm.lower().strip()
+    if ap == "pm" and h < 12:
+        h += 12
+    elif ap == "am" and h == 12:
+        h = 0
+    return h * 60 + m
+
+
+def _parse_date_in_text(text: str, default_date: str) -> str:
+    iso = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", text)
+    if iso:
+        return iso.group(1)
+    m = re.search(
+        r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(20\d{2}))?\b",
+        text,
+        re.IGNORECASE,
+    )
+    if m:
+        months = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+        mon = months[m.group(1).lower()[:3]]
+        day = int(m.group(2))
+        yr = int(m.group(3)) if m.group(3) else date.fromisoformat(default_date).year
+        return date(yr, mon, day).isoformat()
+    return default_date
+
+
+def _fallback_parse(text: str, ctx: dict, target_date: str = "") -> tuple[list[dict], str | None]:
     """Deterministic natural-language parser so dispatch works even without an LLM API key."""
     lower = text.lower()
     actions: list[dict] = []
@@ -91,6 +122,28 @@ def _fallback_parse(text: str, ctx: dict) -> tuple[list[dict], str | None]:
 
     if any(k in lower for k in ["rain out", "rain-out", "rained out", "rainout"]):
         return [{"action": "rain_out"}], None
+
+    # 0. Check for date-specific partial availability (e.g. "John can only work until 13:30 on Dec 12th")
+    until_m = re.search(r"(?:until|leave(?:s)?\s+at|off\s+at)\s+(\d{1,2}(?::\d{2})?)\s*(am|pm)?", lower)
+    from_m = re.search(r"(?:from|start(?:s)?\s+at|available\s+after)\s+(\d{1,2}(?::\d{2})?)\s*(am|pm)?", lower)
+    if until_m or from_m:
+        matched, ambiguous = _match_workers(lower, ctx["workers"])
+        if ambiguous:
+            return [], f"Multiple workers match that first name ({', '.join(ambiguous)}). Please use their full name."
+        if matched:
+            avail_date = _parse_date_in_text(text, target_date or date.today().isoformat())
+            a_until = _parse_time_to_min(until_m.group(1), until_m.group(2) or "") if until_m else None
+            a_from = _parse_time_to_min(from_m.group(1), from_m.group(2) or "") if from_m else None
+            for w in matched:
+                actions.append({
+                    "action": "set_worker_availability",
+                    "worker_id": w["id"],
+                    "date": avail_date,
+                    "available_from": a_from,
+                    "available_until": a_until,
+                    "note": text.strip(),
+                })
+            return actions, None
 
     # 1. Check for sick / out / absent worker
     if any(k in lower for k in ["sick", "called in", "out today", "absent", "can't make it", "cant make it"]):
@@ -234,6 +287,7 @@ async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
         '- {"action": "reassign_job", "job_id": <int>, "team_id": <int|null>, "start_minute": <int|null>, "notes": <str>}\n'
         '- {"action": "update_job_constraints", "job_id": <int>, "window_start": <int|null>, "window_end": <int|null>, "required_vehicle_type": <str|null>, "required_equipment": <str|null>, "notes": <str>}\n'
         '- {"action": "move_worker", "worker_id": <int>, "team_id": <int|null>, "status": "active"|"sick"|"off"}\n'
+        '- {"action": "set_worker_availability", "worker_id": <int>, "date": "YYYY-MM-DD", "available_from": <int|null>, "available_until": <int|null>, "note": <str>}  (use when a worker has limited hours on a specific future or current date, e.g. until 13:30 = 810)\n'
         '- {"action": "assign_vehicle", "team_id": <int>, "vehicle_id": <int|null>, "status": "available"|"maintenance"}\n'
         '- {"action": "add_job", "client_name": <str>, "address": <str>, "zone": <str>, "job_type": <str>, "duration_minutes": <int>, "required_workers": <int>, "required_vehicle_type": "any"|"truck"|"van", "required_equipment": <str>, "required_skill": <str>, "recurrence": "none"|"weekly"|"biweekly"|"monthly"|"yearly", "building_type": <str>, "access_code": <str>, "client_present": <str>, "notes": <str>, "priority": "normal"|"high"|"vip"}\n'
         '- {"action": "rain_out"}\n'
@@ -286,7 +340,7 @@ async def process_dispatch_command(db: Session, text: str, target_date: str) -> 
     mode = "llm"
     clarification = None
     if parsed is None:
-        parsed, clarification = _fallback_parse(text, ctx)
+        parsed, clarification = _fallback_parse(text, ctx, target_date=target_date)
         mode = "smart_parser"
 
     if clarification:
@@ -347,6 +401,35 @@ def execute_parsed_actions(db: Session, parsed: list[dict], target_date: str, mo
                 if act.get("status"):
                     w.status = act["status"]
                 summaries.append(f"Updated {w.name} (team={w.team_id}, status={w.status}).")
+        elif kind == "set_worker_availability" and act.get("worker_id"):
+            ensure_snap()
+            w = db.query(Worker).filter(Worker.id == int(act["worker_id"])).first()
+            if w:
+                av_date = act.get("date") or target_date
+                existing = (
+                    db.query(WorkerAvailability)
+                    .filter(WorkerAvailability.worker_id == w.id, WorkerAvailability.date == av_date)
+                    .first()
+                )
+                if existing:
+                    existing.available_from = act.get("available_from")
+                    existing.available_until = act.get("available_until")
+                    existing.note = act.get("note", "")
+                else:
+                    db.add(
+                        WorkerAvailability(
+                            worker_id=w.id,
+                            date=av_date,
+                            available_from=act.get("available_from"),
+                            available_until=act.get("available_until"),
+                            note=act.get("note", ""),
+                        )
+                    )
+                db.flush()
+                if db.query(Job).filter(Job.scheduled_date == av_date).count() > 0:
+                    rebalance_schedule(db, av_date, reason=f"Availability ({w.name} on {av_date})", snap=low_level_snap)
+                    low_level_snap = None  # already committed by rebalance
+                summaries.append(f"Logged {w.name}'s availability for {av_date}: {act.get('note', 'updated hours')}.")
         elif kind == "assign_vehicle" and act.get("team_id"):
             ensure_snap()
             t = db.query(Team).filter(Team.id == int(act["team_id"])).first()

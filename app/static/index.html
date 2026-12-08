@@ -1218,7 +1218,7 @@
             ${t.workers.map(w => `
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                 <span class="worker-tag ${w.status === "sick" ? "sick" : ""}" title="Skills: ${w.skills} — Click to toggle Sick/Active" onclick='toggleWorker(${JSON.stringify(w)})'>
-                  ${w.can_drive ? "🚗 " : ""}${w.name}
+                  ${w.can_drive ? "🚗 " : ""}${w.name}${w.availability ? ` <small>(⏰ ${w.availability})</small>` : ""}
                 </span>
                 <select style="font-size:0.74rem;padding:2px 4px;border-radius:5px;border:1px solid var(--border);" onchange="moveWorkerTeam(${w.id}, this.value)">
                   <option value="0">Floater</option>
