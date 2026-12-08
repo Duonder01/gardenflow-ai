@@ -569,7 +569,9 @@
             <option value="other">Other (type your own)...</option>
           </select>
           <input id="new-veh-custom-type" placeholder="Custom vehicle/addition..." style="display:none;padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
-          <input id="new-veh-cap" type="number" value="5" min="0" max="10" style="width:70px;padding:6px 10px;border:1px solid var(--border);border-radius:7px;" title="Seat capacity (0 for trailer)" />
+          <label style="font-size:0.82rem;color:var(--muted);display:flex;align-items:center;gap:4px;">Seats:
+            <input id="new-veh-cap" type="number" value="5" min="0" max="10" style="width:65px;padding:6px 8px;border:1px solid var(--border);border-radius:7px;" title="Passenger seats (0 for trailer)" />
+          </label>
           <button class="primary small" onclick="quickAddVehicle()">+ Add Vehicle</button>
         </div>
       </div>
@@ -1217,7 +1219,9 @@
           <option value="other">Other (type your own)...</option>
         </select>
         <input class="sv-custom" placeholder="Custom type..." style="display:none;width:130px;padding:7px;border:1px solid var(--border);border-radius:7px;" />
-        <input class="sv-cap" type="number" value="${cap}" min="0" max="10" style="width:80px;padding:7px;border:1px solid var(--border);border-radius:7px;" title="Seats (0 for trailer)" />
+        <label style="font-size:0.82rem;color:var(--muted);display:flex;align-items:center;gap:4px;">Seats:
+          <input class="sv-cap" type="number" value="${cap}" min="0" max="10" style="width:65px;padding:7px;border:1px solid var(--border);border-radius:7px;" title="Passenger seats (0 for trailer)" />
+        </label>
         <button class="small danger" onclick="this.parentElement.remove();">✕</button>
       `;
       wrap.appendChild(row);
