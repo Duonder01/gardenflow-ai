@@ -154,9 +154,15 @@ def vehicle_matches(team: Team, required_type: str) -> bool:
     v = team.vehicle
     if not v or v.status != "available":
         return False
-    if required_type and required_type != "any":
-        return v.vehicle_type == required_type
-    return True
+    req = (required_type or "any").strip().lower()
+    if req == "any":
+        return True
+    vtype = (v.vehicle_type or "").strip().lower()
+    if req == "truck":
+        return vtype in ("truck", "truck_trailer", "dump_truck")
+    if req == "trailer":
+        return vtype in ("trailer", "truck_trailer")
+    return vtype == req
 
 
 def has_equipment(team: Team, required_equipment: str) -> bool:
@@ -384,7 +390,7 @@ def get_warnings(db: Session, target_date: str) -> list[dict]:
                 "team_id": team.id,
                 "message": f"{team.name} has no available vehicle (current: {vname}).",
             })
-        elif len(workers) > team.vehicle.capacity:
+        elif team.vehicle.capacity > 0 and len(workers) > team.vehicle.capacity:
             warnings.append({
                 "level": "critical",
                 "team_id": team.id,

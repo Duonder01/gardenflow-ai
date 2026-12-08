@@ -560,11 +560,16 @@
         <div id="fleet-list" style="display:flex;flex-direction:column;gap:8px;"></div>
         <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
           <input id="new-veh-name" placeholder="Vehicle name (e.g. Truck 4)" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
-          <select id="new-veh-type" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;">
+          <select id="new-veh-type" onchange="toggleCustomVehType()" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;">
             <option value="truck">Truck</option>
             <option value="van">Van</option>
+            <option value="truck_trailer">Truck + Trailer</option>
+            <option value="trailer">Trailer (Hitch-on)</option>
+            <option value="dump_truck">Dump Truck</option>
+            <option value="other">Other (type your own)...</option>
           </select>
-          <input id="new-veh-cap" type="number" value="5" min="1" max="10" style="width:70px;padding:6px 10px;border:1px solid var(--border);border-radius:7px;" title="Seat capacity" />
+          <input id="new-veh-custom-type" placeholder="Custom vehicle/addition..." style="display:none;padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
+          <input id="new-veh-cap" type="number" value="5" min="0" max="10" style="width:70px;padding:6px 10px;border:1px solid var(--border);border-radius:7px;" title="Seat capacity (0 for trailer)" />
           <button class="primary small" onclick="quickAddVehicle()">+ Add Vehicle</button>
         </div>
       </div>
@@ -653,9 +658,12 @@
         <label>Gate Code / Key / Access <input id="j-access" placeholder="e.g. Gate #4412, key under mat" /></label>
         <label>Required Vehicle
           <select id="j-vehicle">
-            <option value="any">Any (Truck or Van)</option>
-            <option value="truck">Truck Required</option>
-            <option value="van">Van Required</option>
+            <option value="any">Any Vehicle</option>
+            <option value="truck">Truck (any truck)</option>
+            <option value="truck_trailer">Truck + Trailer</option>
+            <option value="trailer">Trailer</option>
+            <option value="van">Van</option>
+            <option value="dump_truck">Dump Truck</option>
           </select>
         </label>
         <label>Required Equipment
@@ -1199,12 +1207,17 @@
       const row = document.createElement("div");
       row.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center;";
       row.innerHTML = `
-        <input class="sv-name" placeholder="Vehicle name (e.g. Truck 1)" value="${name}" style="flex:1;min-width:160px;padding:7px;border:1px solid var(--border);border-radius:7px;" />
-        <select class="sv-type" style="padding:7px;border:1px solid var(--border);border-radius:7px;">
+        <input class="sv-name" placeholder="Name (e.g. Truck 1, 16ft Trailer)" value="${name}" style="flex:1;min-width:160px;padding:7px;border:1px solid var(--border);border-radius:7px;" />
+        <select class="sv-type" onchange="this.nextElementSibling.style.display=this.value==='other'?'inline-block':'none';" style="padding:7px;border:1px solid var(--border);border-radius:7px;">
           <option value="truck" ${type === "truck" ? "selected" : ""}>Truck</option>
           <option value="van" ${type === "van" ? "selected" : ""}>Van</option>
+          <option value="truck_trailer" ${type === "truck_trailer" ? "selected" : ""}>Truck + Trailer</option>
+          <option value="trailer" ${type === "trailer" ? "selected" : ""}>Trailer (Hitch-on)</option>
+          <option value="dump_truck" ${type === "dump_truck" ? "selected" : ""}>Dump Truck</option>
+          <option value="other">Other (type your own)...</option>
         </select>
-        <input class="sv-cap" type="number" value="${cap}" min="1" max="10" style="width:80px;padding:7px;border:1px solid var(--border);border-radius:7px;" title="Seats" />
+        <input class="sv-custom" placeholder="Custom type..." style="display:none;width:130px;padding:7px;border:1px solid var(--border);border-radius:7px;" />
+        <input class="sv-cap" type="number" value="${cap}" min="0" max="10" style="width:80px;padding:7px;border:1px solid var(--border);border-radius:7px;" title="Seats (0 for trailer)" />
         <button class="small danger" onclick="this.parentElement.remove();">✕</button>
       `;
       wrap.appendChild(row);
@@ -1235,12 +1248,17 @@
     }
 
     async function submitCompanySetup() {
-      const vehicles = [...document.querySelectorAll("#setup-vehicles > div")].map(r => ({
-        name: r.querySelector(".sv-name").value.trim() || "Vehicle",
-        vehicle_type: r.querySelector(".sv-type").value,
-        capacity: parseInt(r.querySelector(".sv-cap").value, 10) || 5,
-        equipment: "",
-      }));
+      const vehicles = [...document.querySelectorAll("#setup-vehicles > div")].map(r => {
+        const selType = r.querySelector(".sv-type").value;
+        const customType = r.querySelector(".sv-custom").value.trim();
+        const capVal = parseInt(r.querySelector(".sv-cap").value, 10);
+        return {
+          name: r.querySelector(".sv-name").value.trim() || "Vehicle",
+          vehicle_type: selType === "other" ? (customType || "other") : selType,
+          capacity: Number.isNaN(capVal) ? 5 : capVal,
+          equipment: "",
+        };
+      });
       const teams = [...document.querySelectorAll("#setup-teams > div")].map((r, idx) => ({
         name: r.querySelector(".st-name").value.trim() || `Team ${idx + 1}`,
         home_zone: setupZones[0] || "Main Yard",
@@ -1293,15 +1311,23 @@
       await loadBoard();
     }
 
+    function toggleCustomVehType() {
+      const isOther = document.getElementById("new-veh-type").value === "other";
+      document.getElementById("new-veh-custom-type").style.display = isOther ? "inline-block" : "none";
+    }
+
     async function quickAddVehicle() {
       const name = document.getElementById("new-veh-name").value.trim();
       if (!name) return;
+      const selType = document.getElementById("new-veh-type").value;
+      const customType = document.getElementById("new-veh-custom-type").value.trim();
+      const capVal = parseInt(document.getElementById("new-veh-cap").value, 10);
       await api("/api/vehicles", {
         method: "POST",
         body: JSON.stringify({
           name,
-          vehicle_type: document.getElementById("new-veh-type").value,
-          capacity: parseInt(document.getElementById("new-veh-cap").value, 10) || 5,
+          vehicle_type: selType === "other" ? (customType || "other") : selType,
+          capacity: Number.isNaN(capVal) ? 5 : capVal,
           equipment: "",
         }),
       });
