@@ -137,9 +137,15 @@ def test_server_side_auth_enforced_when_password_set(tmp_path, monkeypatch):
         assert client.post("/api/auth/verify", json={"email": "dad@gardenflow.com", "password": "dad123"}).status_code == 200
         assert client.get("/api/board").status_code == 200
 
-        # Logging out and trying a DIFFERENT email with the same password must fail
+        # Logging out and trying a DIFFERENT email with the same password must give specific email error
         client.post("/api/auth/logout")
-        assert client.post("/api/auth/verify", json={"email": "other@gardenflow.com", "password": "dad123"}).status_code == 401
+        r_wrong_email = client.post("/api/auth/verify", json={"email": "other@gardenflow.com", "password": "dad123"})
+        assert r_wrong_email.status_code == 401
+        assert "associated" in r_wrong_email.json()["detail"].lower()
+
+        r_wrong_pw = client.post("/api/auth/verify", json={"email": "dad@gardenflow.com", "password": "wrong"})
+        assert r_wrong_pw.status_code == 401
+        assert "wrong password" in r_wrong_pw.json()["detail"].lower()
 
         # Recovery reset unlocks it for a new email
         assert client.post("/api/auth/reset-email", json={"recovery_code": "recover-999"}).status_code == 200
@@ -374,3 +380,23 @@ def test_universal_ai_primitives_and_undo(db):
     db.refresh(jake)
     assert henderson.assigned_team_id != bravo.id
     assert jake.team_id != bravo.id
+
+
+def test_dynamic_daily_teams_and_real_coords_routing(db):
+    from app.scheduler import auto_form_daily_teams, travel_minutes
+
+    # Real coordinate distance: Austin Downtown (30.2672, -97.7431) to Round Rock (30.5083, -97.6789) ~ 17 miles -> ~46 min
+    mins = travel_minutes("Austin", "Round Rock", (30.2672, -97.7431), (30.5083, -97.6789))
+    assert 35 <= mins <= 60
+
+    # Put all workers into the unassigned pool and auto-form daily teams
+    for w in db.query(Worker).all():
+        w.team_id = None
+    db.commit()
+
+    res = auto_form_daily_teams(db, "2026-12-07")
+    assert res["ok"] is True
+    for t in db.query(Team).all():
+        active_w = [w for w in t.workers if w.status == "active"]
+        assert len(active_w) >= 1
+        assert any(w.can_drive for w in active_w)

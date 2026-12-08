@@ -20,9 +20,11 @@ from app.database import Base, engine, ensure_schema_migrations, get_db, Session
 from app.gumroad import verify_gumroad_license
 from app.models import AppSetting, EventLog, Job, Team, Vehicle, Worker, Zone
 from app.scheduler import (
+    auto_form_daily_teams,
     capture_snapshot,
     create_job_with_recurrence,
     fmt_time,
+    geocode_place,
     get_team_packing_list,
     get_warnings,
     handle_rain_out,
@@ -145,7 +147,7 @@ class SetupVehicleIn(BaseModel):
     name: str
     vehicle_type: str = "truck"
     capacity: int = 5
-    equipment: str = "standard"
+    equipment: str = ""
 
 
 class SetupTeamIn(BaseModel):
@@ -215,30 +217,30 @@ async def auth_verify(body: AuthCheckIn, response: Response, db: Session = Depen
     email = (body.email or "").strip().lower()
     if _auth_enabled():
         if "@" not in email or "." not in email.split("@")[-1]:
-            raise HTTPException(status_code=400, detail="Please enter a valid email address")
+            raise HTTPException(status_code=400, detail="Please enter a valid email address.")
 
-    expected_pw = os.getenv("APP_PASSWORD", "").strip()
-    if expected_pw and (body.password or "").strip() != expected_pw:
-        raise HTTPException(status_code=401, detail="Invalid password")
-    gum = await verify_gumroad_license(body.license_key or "")
-    if not gum["valid"]:
-        raise HTTPException(status_code=403, detail=gum.get("message", "License invalid"))
-
-    if _auth_enabled():
         env_email = os.getenv("APP_EMAIL", "").strip().lower()
         owner_row = db.query(AppSetting).filter(AppSetting.key == "owner_email").first()
         locked_email = env_email or (owner_row.value.strip().lower() if owner_row and owner_row.value else "")
         if locked_email and email != locked_email:
             raise HTTPException(
                 status_code=401,
-                detail="This account is locked to a different email. Use 'Forgot password / Change email' to reset.",
+                detail="That email doesn't exist or isn't associated with this account.",
             )
-        if not env_email and not locked_email:
-            if owner_row:
-                owner_row.value = email
-            else:
-                db.add(AppSetting(key="owner_email", value=email))
-            db.commit()
+
+    expected_pw = os.getenv("APP_PASSWORD", "").strip()
+    if expected_pw and (body.password or "").strip() != expected_pw:
+        raise HTTPException(status_code=401, detail="Wrong password.")
+    gum = await verify_gumroad_license(body.license_key or "")
+    if not gum["valid"]:
+        raise HTTPException(status_code=403, detail=gum.get("message", "License invalid."))
+
+    if _auth_enabled() and not env_email and not locked_email:
+        if owner_row:
+            owner_row.value = email
+        else:
+            db.add(AppSetting(key="owner_email", value=email))
+        db.commit()
 
     response.set_cookie(
         key="gf_session",
@@ -509,6 +511,12 @@ def update_team_delay(team_id: int, body: DelayIn, db: Session = Depends(get_db)
         raise HTTPException(status_code=404, detail=str(e))
 
 
+@app.post("/api/teams/auto-form", dependencies=[Depends(require_auth)])
+def api_auto_form_teams(target_date: Optional[str] = None, db: Session = Depends(get_db)):
+    d = target_date or date.today().isoformat()
+    return auto_form_daily_teams(db, d)
+
+
 @app.post("/api/teams/{team_id}/start-location", dependencies=[Depends(require_auth)])
 def update_team_start_location(team_id: int, body: StartLocationIn, db: Session = Depends(get_db)):
     d = body.target_date or date.today().isoformat()
@@ -534,15 +542,20 @@ def update_vehicle_status(vehicle_id: int, body: VehicleStatusIn, db: Session = 
 @app.post("/api/jobs", dependencies=[Depends(require_auth)])
 def create_job(body: JobCreateIn, db: Session = Depends(get_db)):
     d = body.scheduled_date or date.today().isoformat()
-    if body.zone.strip() and not db.query(Zone).filter(Zone.name == body.zone.strip()).first():
-        db.add(Zone(name=body.zone.strip()))
+    zname = body.zone.strip() or "Central"
+    if zname and not db.query(Zone).filter(Zone.name == zname).first():
+        z_coords = geocode_place(zname)
+        db.add(Zone(name=zname, lat=z_coords[0] if z_coords else None, lng=z_coords[1] if z_coords else None))
         db.flush()
+    j_coords = geocode_place(body.address) or geocode_place(zname)
     return create_job_with_recurrence(
         db,
         {
             "client_name": body.client_name,
             "address": body.address,
-            "zone": body.zone.strip() or "Central",
+            "zone": zname,
+            "lat": j_coords[0] if j_coords else None,
+            "lng": j_coords[1] if j_coords else None,
             "job_type": body.job_type,
             "duration_minutes": body.duration_minutes,
             "required_workers": body.required_workers,
@@ -593,11 +606,13 @@ def company_setup(body: CompanySetupIn, db: Session = Depends(get_db)):
     for zname in body.zones:
         zn = zname.strip()
         if zn and not db.query(Zone).filter(Zone.name == zn).first():
-            db.add(Zone(name=zn))
+            zc = geocode_place(zn)
+            db.add(Zone(name=zn, lat=zc[0] if zc else None, lng=zc[1] if zc else None))
     for t in body.teams:
         zn = t.home_zone.strip()
         if zn and not db.query(Zone).filter(Zone.name == zn).first():
-            db.add(Zone(name=zn))
+            zc = geocode_place(zn)
+            db.add(Zone(name=zn, lat=zc[0] if zc else None, lng=zc[1] if zc else None))
     db.flush()
 
     created_vehicles: list[Vehicle] = []
@@ -650,6 +665,9 @@ def company_setup(body: CompanySetupIn, db: Session = Depends(get_db)):
         )
     )
     db.commit()
+    # If workers weren't manually pinned to teams, auto-form today's initial teams
+    if body.workers and all(w.team_index is None for w in body.workers):
+        auto_form_daily_teams(db, date.today().isoformat())
     return {"ok": True}
 
 
@@ -706,7 +724,8 @@ def add_zone(body: ZoneIn, db: Session = Depends(get_db)):
     existing = db.query(Zone).filter(Zone.name == name).first()
     if existing:
         return {"ok": True, "id": existing.id, "name": existing.name}
-    z = Zone(name=name)
+    zc = geocode_place(name)
+    z = Zone(name=name, lat=zc[0] if zc else None, lng=zc[1] if zc else None)
     db.add(z)
     db.add(EventLog(event_type="zone", description=f"Added service zone: {name}"))
     db.commit()

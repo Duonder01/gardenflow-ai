@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import relationship
 from app.database import Base
 
@@ -16,6 +16,8 @@ class Zone(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(80), unique=True, nullable=False)
+    lat = Column(Float, nullable=True)
+    lng = Column(Float, nullable=True)
 
 
 class Vehicle(Base):
@@ -66,6 +68,8 @@ class Job(Base):
     client_name = Column(String(120), nullable=False)
     address = Column(String(200), nullable=False)
     zone = Column(String(80), default="Central")
+    lat = Column(Float, nullable=True)
+    lng = Column(Float, nullable=True)
     job_type = Column(String(60), default="mowing")
     duration_minutes = Column(Integer, default=60)
     required_workers = Column(Integer, default=3)

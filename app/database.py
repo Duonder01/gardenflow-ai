@@ -18,19 +18,26 @@ Base = declarative_base()
 def ensure_schema_migrations() -> None:
     """Safely add new columns to existing SQLite/PostgreSQL tables without losing data."""
     inspector = inspect(engine)
-    if "jobs" not in inspector.get_table_names():
-        return
-    existing_cols = {col["name"] for col in inspector.get_columns("jobs")}
-    new_cols = {
-        "recurrence": "VARCHAR(20) DEFAULT 'none'",
-        "building_type": "VARCHAR(60) DEFAULT ''",
-        "access_code": "VARCHAR(120) DEFAULT ''",
-        "client_present": "VARCHAR(60) DEFAULT ''",
-    }
+    tables = set(inspector.get_table_names())
     with engine.begin() as conn:
-        for col_name, col_def in new_cols.items():
-            if col_name not in existing_cols:
-                conn.execute(text(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_def}"))
+        if "jobs" in tables:
+            existing_cols = {col["name"] for col in inspector.get_columns("jobs")}
+            new_cols = {
+                "recurrence": "VARCHAR(20) DEFAULT 'none'",
+                "building_type": "VARCHAR(60) DEFAULT ''",
+                "access_code": "VARCHAR(120) DEFAULT ''",
+                "client_present": "VARCHAR(60) DEFAULT ''",
+                "lat": "FLOAT",
+                "lng": "FLOAT",
+            }
+            for col_name, col_def in new_cols.items():
+                if col_name not in existing_cols:
+                    conn.execute(text(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_def}"))
+        if "zones" in tables:
+            z_cols = {col["name"] for col in inspector.get_columns("zones")}
+            for col_name, col_def in {"lat": "FLOAT", "lng": "FLOAT"}.items():
+                if col_name not in z_cols:
+                    conn.execute(text(f"ALTER TABLE zones ADD COLUMN {col_name} {col_def}"))
 
 
 def get_db():

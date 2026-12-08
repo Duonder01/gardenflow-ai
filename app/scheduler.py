@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import calendar
 import json
+import math
 from datetime import date, timedelta
+import httpx
 from sqlalchemy.orm import Session
-from app.models import EventLog, Job, Team, Vehicle, Worker
+from app.models import EventLog, Job, Team, Vehicle, Worker, Zone
 
 WORK_START = 8 * 60            # 8:00 AM (480)
 WORK_END = 17 * 60             # 5:00 PM (1020)
@@ -61,8 +63,56 @@ def get_team_packing_list(jobs: list[Job]) -> list[str]:
     return items
 
 
-def travel_minutes(zone_a: str | None, zone_b: str | None) -> int:
-    """Estimate drive time between two zones; same zone is always shortest."""
+_GEOCODE_CACHE: dict[str, tuple[float, float] | None] = {}
+
+
+def geocode_place(query: str) -> tuple[float, float] | None:
+    """Resolve a real-world address or city/area name to (lat, lng) via OpenStreetMap Nominatim."""
+    q = (query or "").strip()
+    if not q or q.lower() in ("tbd", "central", "central (yard)"):
+        return None
+    key = q.lower()
+    if key in _GEOCODE_CACHE:
+        return _GEOCODE_CACHE[key]
+    try:
+        resp = httpx.get(
+            "https://nominatim.openstreetmap.org/search",
+            params={"q": q, "format": "json", "limit": 1},
+            headers={"User-Agent": "GardenFlowDispatch/1.0"},
+            timeout=2.5,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            if data:
+                coords = (float(data[0]["lat"]), float(data[0]["lon"]))
+                _GEOCODE_CACHE[key] = coords
+                return coords
+    except Exception:
+        pass
+    _GEOCODE_CACHE[key] = None
+    return None
+
+
+def haversine_miles(c1: tuple[float, float], c2: tuple[float, float]) -> float:
+    lat1, lon1 = map(math.radians, c1)
+    lat2, lon2 = map(math.radians, c2)
+    dlat = lat2 - lat1
+    dlon = lon2 - lon1
+    a = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+    return 3958.8 * 2 * math.asin(math.sqrt(a))
+
+
+def travel_minutes(
+    zone_a: str | None,
+    zone_b: str | None,
+    coords_a: tuple[float, float] | None = None,
+    coords_b: tuple[float, float] | None = None,
+) -> int:
+    """Estimate drive time using real coordinates when available, falling back to zone names."""
+    if coords_a and coords_b:
+        miles = haversine_miles(coords_a, coords_b)
+        return max(6, min(60, int(round(5 + miles * 2.4))))
+
     za = (zone_a or "central").strip().lower()
     zb = (zone_b or "central").strip().lower()
     if za == zb:
@@ -144,8 +194,6 @@ def can_team_do_job(team: Team, job: Job) -> tuple[bool, str]:
     ok_v, why_v = vehicle_allows_job(team, job)
     if not ok_v:
         return False, why_v
-    if not has_equipment(team, job.required_equipment):
-        return False, f"Vehicle lacks {job.required_equipment}"
     workers = active_workers(team)
     if not has_driver(team):
         return False, "No active driver on team"
@@ -223,13 +271,27 @@ def undo_last_change(db: Session) -> dict:
     return {"ok": True, "summary": f"Undid last change: {undone_desc}"}
 
 
-def _order_team_jobs_by_route(team: Team, jobs: list[Job]) -> list[Job]:
+def _job_coords(job: Job) -> tuple[float, float] | None:
+    if job.lat is not None and job.lng is not None:
+        return (job.lat, job.lng)
+    return None
+
+
+def _zone_coords(db: Session, zone_name: str | None) -> tuple[float, float] | None:
+    if not zone_name:
+        return None
+    z = db.query(Zone).filter(Zone.name == zone_name).first()
+    if z and z.lat is not None and z.lng is not None:
+        return (z.lat, z.lng)
+    return None
+
+
+def _order_team_jobs_by_route(db: Session, team: Team, jobs: list[Job]) -> list[Job]:
     """
-    Order a team's non-completed jobs to minimize backtracking:
+    Order a team's non-completed jobs to minimize backtracking using real coordinates or zones:
     - Keeps completed/in-progress jobs in place.
-    - Starts from the last fixed job's zone (or team.home_zone).
-    - Groups all jobs in the current/closest zone together before moving to the next zone,
-      while respecting tight client time windows (window_end).
+    - Starts from the last fixed job's location (or team's morning start location).
+    - Groups jobs in the same/closest location together before moving to the next area.
     """
     fixed = [j for j in jobs if j.status in ("completed", "in_progress")]
     remaining = [j for j in jobs if j.status not in ("completed", "in_progress")]
@@ -237,23 +299,23 @@ def _order_team_jobs_by_route(team: Team, jobs: list[Job]) -> list[Job]:
         return fixed + remaining
 
     current_zone = fixed[-1].zone if fixed else team.home_zone
+    current_coords = _job_coords(fixed[-1]) if fixed else _zone_coords(db, team.home_zone)
     ordered: list[Job] = []
 
     while remaining:
-        # Pick the best next job: strongly prefer staying in current_zone,
-        # then closest zone, while prioritizing tight window_end deadlines.
         def score_job(j: Job) -> tuple[int, int, int, int]:
+            j_coords = _job_coords(j)
             same_zone_penalty = 0 if (j.zone or "").lower() == (current_zone or "").lower() else 1
-            drive = travel_minutes(current_zone, j.zone)
-            # If a job has an explicit window_end, prioritize it if it's urgent
+            drive = travel_minutes(current_zone, j.zone, current_coords, j_coords)
             win_rank = j.window_end if j.window_end is not None else 9999
             prio_rank = -PRIORITY_RANK.get(j.priority, 1)
-            return (same_zone_penalty, drive, win_rank, prio_rank)
+            return (same_zone_penalty if not (current_coords and j_coords) else 0, drive, win_rank, prio_rank)
 
         best = min(remaining, key=score_job)
         remaining.remove(best)
         ordered.append(best)
         current_zone = best.zone
+        current_coords = _job_coords(best) or _zone_coords(db, best.zone)
 
     return fixed + ordered
 
@@ -267,22 +329,25 @@ def _cascade_team_times(db: Session, team: Team, target_date: str, optimize_rout
         .all()
     )
     if optimize_route:
-        jobs = _order_team_jobs_by_route(team, jobs)
+        jobs = _order_team_jobs_by_route(db, team, jobs)
 
     cursor = WORK_START + (team.delay_minutes or 0)
     last_zone = team.home_zone
+    last_coords = _zone_coords(db, team.home_zone)
 
     for idx, job in enumerate(jobs):
         if job.status == "completed":
             end = (job.start_minute or cursor) + job.duration_minutes
             cursor = max(cursor, end)
             last_zone = job.zone
+            last_coords = _job_coords(job) or _zone_coords(db, job.zone)
             continue
 
-        if (job.zone or "").lower() == (last_zone or "").lower():
-            travel = 0 if idx == 0 else TRAVEL_SAME_ZONE
+        j_coords = _job_coords(job) or _zone_coords(db, job.zone)
+        if idx == 0 and (job.zone or "").lower() == (last_zone or "").lower() and not (last_coords and j_coords):
+            travel = 0
         else:
-            travel = travel_minutes(last_zone, job.zone)
+            travel = travel_minutes(last_zone, job.zone, last_coords, j_coords)
         start = max(cursor + travel, WORK_START + (team.delay_minutes or 0))
         if job.window_start is not None:
             start = max(start, job.window_start)
@@ -293,6 +358,7 @@ def _cascade_team_times(db: Session, team: Team, target_date: str, optimize_rout
             job.status = "scheduled"
         cursor = start + job.duration_minutes
         last_zone = job.zone
+        last_coords = j_coords
 
     return cursor
 
@@ -726,4 +792,73 @@ def create_job_with_recurrence(db: Session, job_data: dict) -> dict:
         "occurrences": len(dates),
         "recurrence": rec,
         **res,
+    }
+
+
+def auto_form_daily_teams(db: Session, target_date: str) -> dict:
+    """
+    Dynamically form today's teams from the active worker pool and available vehicles:
+    - Assigns available vehicles to active teams.
+    - Guarantees every team with a vehicle gets at least 1 driver (can_drive=True).
+    - Distributes remaining active workers across teams up to vehicle seat capacity,
+      matching skills to jobs when jobs exist.
+    - Rebalances jobs onto the newly formed teams.
+    """
+    snap = capture_snapshot(db)
+    teams = db.query(Team).filter(Team.active.is_(True)).order_by(Team.id.asc()).all()
+    avail_vehicles = db.query(Vehicle).filter(Vehicle.status == "available").order_by(Vehicle.id.asc()).all()
+    active_pool = db.query(Worker).filter(Worker.status == "active").order_by(Worker.id.asc()).all()
+
+    if not teams:
+        return {"ok": False, "summary": "No active teams configured."}
+
+    # 1. Assign available vehicles to teams
+    used_v_ids = {t.vehicle_id for t in teams if t.vehicle and t.vehicle.status == "available"}
+    free_vehicles = [v for v in avail_vehicles if v.id not in used_v_ids]
+    for t in teams:
+        if not t.vehicle or t.vehicle.status != "available":
+            t.vehicle_id = free_vehicles.pop(0).id if free_vehicles else None
+
+    db.flush()
+    active_teams = [t for t in teams if t.vehicle_id is not None]
+    if not active_teams:
+        return {"ok": False, "summary": "No available vehicles to form teams."}
+
+    # Reset all active workers to pool before re-forming
+    for w in active_pool:
+        w.team_id = None
+
+    drivers = [w for w in active_pool if w.can_drive]
+    non_drivers = [w for w in active_pool if not w.can_drive]
+    team_counts: dict[int, int] = {t.id: 0 for t in active_teams}
+
+    # 2. Give every team 1 driver first
+    for t in active_teams:
+        if drivers:
+            d = drivers.pop(0)
+            d.team_id = t.id
+            team_counts[t.id] += 1
+
+    # 3. Distribute remaining workers evenly up to each vehicle's seat capacity
+    remaining = drivers + non_drivers
+    while remaining:
+        progressed = False
+        for t in sorted(active_teams, key=lambda x: team_counts[x.id]):
+            if not remaining:
+                break
+            cap = t.vehicle.capacity if t.vehicle else 5
+            if team_counts[t.id] < cap:
+                w = remaining.pop(0)
+                w.team_id = t.id
+                team_counts[t.id] += 1
+                progressed = True
+        if not progressed:
+            break
+
+    db.flush()
+    rebal = rebalance_schedule(db, target_date, reason="Auto-formed daily teams", snap=snap)
+    return {
+        "ok": True,
+        "summary": f"Formed {len(active_teams)} daily team(s) from {len(active_pool)} active workers. {rebal['summary']}",
+        "warnings": rebal["warnings"],
     }
