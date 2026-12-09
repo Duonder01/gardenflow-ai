@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -7,6 +8,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from datetime import date, timedelta, datetime
+from app.industries import get_industry_profile
 from app.models import EventLog, Job, Team, Vehicle, Worker, WorkerAvailability, Zone
 from app.scheduler import (
     _cascade_team_times,
@@ -165,8 +167,14 @@ def _fallback_parse(text: str, ctx: dict, target_date: str = "") -> tuple[list[d
     if any(k in lower for k in ["undo", "revert", "go back"]):
         return [{"action": "undo"}], None
 
-    if any(k in lower for k in ["rain out", "rain-out", "rained out", "rainout"]):
+    if any(k in lower for k in ["rain out", "rain-out", "rained out", "rainout", "postpone today", "postpone day", "snow day", "weather delay"]):
         return [{"action": "rain_out"}], None
+
+    if any(k in lower for k in ["auto form", "auto-form", "form teams", "build teams", "remake teams"]):
+        return [{"action": "auto_form_teams"}], None
+
+    if any(k in lower for k in ["rebalance", "optimize", "re-optimize", "reoptimize"]):
+        return [{"action": "rebalance"}], None
 
     if any(k in lower for k in ["clean up", "cleanup", "fix typos", "fix locations", "clean locations"]):
         return [{"action": "cleanup_locations"}], None
@@ -193,13 +201,33 @@ def _fallback_parse(text: str, ctx: dict, target_date: str = "") -> tuple[list[d
                 })
             return actions, None
 
+    # Helper: match jobs & teams mentioned by name in text
+    def _match_jobs() -> list[dict]:
+        return [j for j in ctx.get("jobs", []) if j["client_name"] and j["client_name"].lower() in lower]
+
+    def _match_teams() -> list[dict]:
+        found = []
+        for t in ctx.get("teams", []):
+            short = t["name"].lower().replace("team ", "")
+            if t["name"].lower() in lower or re.search(rf"\b{re.escape(short)}\b", lower):
+                found.append(t)
+        return found
+
     # 1. Check for sick / out / absent worker
-    if any(k in lower for k in ["sick", "called in", "out today", "absent", "can't make it", "cant make it"]):
+    if any(k in lower for k in ["sick", "called in", "out today", "absent", "off today", "can't make it", "cant make it"]):
         matched, ambiguous = _match_workers(lower, ctx["workers"])
         if ambiguous:
             return [], f"Multiple workers match that first name ({', '.join(ambiguous)}). Please use their full name."
         for w in matched:
             actions.append({"action": "sick_call", "worker_id": w["id"]})
+
+    # 1b. Move worker to a different team (e.g. "move Sam to Team 2")
+    if any(k in lower for k in ["move ", "put ", "switch ", "transfer "]):
+        matched_w, ambiguous_w = _match_workers(lower, ctx["workers"])
+        matched_t = _match_teams()
+        if not ambiguous_w and matched_w and matched_t and not _match_jobs():
+            for w in matched_w:
+                actions.append({"action": "move_worker", "worker_id": w["id"], "team_id": matched_t[0]["id"], "status": "active"})
 
     # 2. Check for worker returning active
     if any(k in lower for k in ["is back", "came in", "available again"]):
@@ -209,16 +237,67 @@ def _fallback_parse(text: str, ctx: dict, target_date: str = "") -> tuple[list[d
         for w in matched:
             actions.append({"action": "worker_active", "worker_id": w["id"]})
 
-    # 3. Check for team delay
-    if any(k in lower for k in ["behind", "late", "delay", "stuck in traffic", "running"]):
+    # 3. Team pause/activate or team delay
+    if any(k in lower for k in ["pause ", "deactivate ", "disable "]) and _match_teams():
+        for t in _match_teams():
+            actions.append({"action": "toggle_team", "team_id": t["id"], "active": False})
+    elif any(k in lower for k in ["activate ", "enable ", "resume "]) and _match_teams():
+        for t in _match_teams():
+            actions.append({"action": "toggle_team", "team_id": t["id"], "active": True})
+    elif any(k in lower for k in ["behind", "late", "delay", "stuck in traffic", "running"]):
         m = re.search(r"(\d+)\s*(?:min|minute|minutes|m\b)", lower)
         mins = int(m.group(1)) if m else 30
         if "hour" in lower and not m:
             mins = 60
-        for t in ctx["teams"]:
-            short = t["name"].lower().replace("team ", "")
-            if t["name"].lower() in lower or re.search(rf"\b{re.escape(short)}\b", lower):
-                actions.append({"action": "team_delay", "team_id": t["id"], "delay_minutes": mins})
+        for t in _match_teams():
+            actions.append({"action": "team_delay", "team_id": t["id"], "delay_minutes": mins})
+
+    # 3b. Job actions by client name (cancel, complete, reschedule to tomorrow/date, reassign team, duration/window/priority)
+    matched_jobs = _match_jobs()
+    if matched_jobs:
+        base_d = target_date or date.today().isoformat()
+        tom_d = (date.fromisoformat(base_d) + timedelta(days=1)).isoformat()
+        for j in matched_jobs:
+            if any(k in lower for k in ["cancel", "cancelled", "canceled", "delete", "remove "]):
+                actions.append({"action": "delete_job", "job_id": j["id"], "reason": "Cancelled via dispatch"})
+            elif any(k in lower for k in ["finished", "completed", "is done", "marked done", "mark done"]):
+                actions.append({"action": "complete_job", "job_id": j["id"]})
+            elif "tomorrow" in lower or _parse_date_in_text(text, base_d) != base_d:
+                new_d = tom_d if "tomorrow" in lower else _parse_date_in_text(text, base_d)
+                actions.append({"action": "reschedule_job", "job_id": j["id"], "new_date": new_d, "reason": text.strip()})
+            elif _match_teams() and any(k in lower for k in ["move", "assign", "give ", "switch", "send "]):
+                actions.append({"action": "reassign_job", "job_id": j["id"], "team_id": _match_teams()[0]["id"]})
+            else:
+                upd: dict = {"action": "update_job", "job_id": j["id"]}
+                changed = False
+                hm = re.search(r"(\d+(?:\.\d+)?)\s*(?:hr|hrs|hour|hours)\b", lower)
+                mm = re.search(r"(\d+)\s*(?:min|minute|minutes)\b", lower)
+                if hm:
+                    upd["duration_minutes"] = int(float(hm.group(1)) * 60)
+                    changed = True
+                elif mm:
+                    upd["duration_minutes"] = int(mm.group(1))
+                    changed = True
+                wm = re.search(r"(\d+)\s*(?:worker|workers|people|tech|techs|crew)\b", lower)
+                if wm:
+                    upd["required_workers"] = int(wm.group(1))
+                    changed = True
+                after_m = re.search(r"(?:after|from)\s+(\d{1,2}(?::\d{2})?)\s*(am|pm)?", lower)
+                before_m = re.search(r"(?:before|by|until)\s+(\d{1,2}(?::\d{2})?)\s*(am|pm)?", lower)
+                if after_m:
+                    upd["window_start"] = _parse_time_to_min(after_m.group(1), after_m.group(2) or "")
+                    changed = True
+                if before_m:
+                    upd["window_end"] = _parse_time_to_min(before_m.group(1), before_m.group(2) or "")
+                    changed = True
+                if "vip" in lower:
+                    upd["priority"] = "vip"
+                    changed = True
+                elif "urgent" in lower or "high priority" in lower:
+                    upd["priority"] = "high"
+                    changed = True
+                if changed:
+                    actions.append(upd)
 
     # 4. Check for partial vehicle restriction (e.g. tailgate/bed door broke, can't hold mowers) or full breakdown
     if any(k in lower for k in ["tailgate", "back bed", "door", "slide out", "wheeled", "can't hold", "cant hold", "no mowers"]):
@@ -256,8 +335,10 @@ def _fallback_parse(text: str, ctx: dict, target_date: str = "") -> tuple[list[d
         client_match = re.search(r"for\s+([A-Z][A-Za-z.\s']+?)(?:\s+in\s+|\s+at\s+|,|$)", text)
         client = client_match.group(1).strip() if client_match else "New Client"
 
-        jtype = "mowing"
-        for jt in ["mowing", "hedging", "tree_work", "planting", "pruning", "weeding", "cleanup"]:
+        prof = get_industry_profile(ctx.get("industry"))
+        prof_types = [jt["value"] for jt in prof.get("job_types", [])]
+        jtype = prof_types[0] if prof_types else "service_call"
+        for jt in prof_types + ["mowing", "hedging", "tree_work", "planting", "pruning", "weeding", "cleanup", "maintenance", "diagnostic", "installation", "emergency"]:
             if jt.replace("_", " ") in lower or jt in lower:
                 jtype = jt
                 break
@@ -319,8 +400,11 @@ async def _llm_parse(text: str, ctx: dict) -> tuple[list[dict] | None, str | Non
     """Use Gemini or OpenAI if an API key is configured; return (actions, error_reason)."""
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
     openai_key = os.getenv("OPENAI_API_KEY", "").strip().strip('"').strip("'")
-    if not gemini_key and not openai_key:
-        return None, "No GEMINI_API_KEY configured on server"
+    custom_url = os.getenv("CUSTOM_AI_URL", "").strip().rstrip("/")
+    custom_key = os.getenv("CUSTOM_AI_KEY", "").strip()
+    custom_model = os.getenv("CUSTOM_AI_MODEL", "qwen2.5:7b").strip()
+    if not gemini_key and not openai_key and not custom_url:
+        return None, "No external AI key configured (using built-in dispatch parser)"
 
     system_prompt = (
         "You are an intelligent AI dispatcher for a field-service company. "
@@ -382,33 +466,58 @@ async def _llm_parse(text: str, ctx: dict) -> tuple[list[dict] | None, str | Non
     last_err: str | None = None
     try:
         async with httpx.AsyncClient(timeout=25.0) as client:
+            if custom_url:
+                try:
+                    c_headers = {"Authorization": f"Bearer {custom_key}"} if custom_key else {}
+                    c_payload = {
+                        "model": custom_model,
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": text},
+                        ],
+                        "temperature": 0.1,
+                    }
+                    c_resp = await client.post(f"{custom_url}/v1/chat/completions", headers=c_headers, json=c_payload)
+                    c_resp.raise_for_status()
+                    c_raw = c_resp.json()["choices"][0]["message"]["content"].strip()
+                    c_unwrapped = _unwrap(_extract_json(c_raw))
+                    if c_unwrapped is not None:
+                        return c_unwrapped, None
+                except Exception as exc:
+                    last_err = f"Custom AI error: {str(exc)[:100]}"
+
             if gemini_key:
-                for model_name in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"):
-                    try:
-                        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}"
-                        payload = {
-                            "contents": [{"parts": [{"text": f"{system_prompt}\n\nUser: {text}"}]}],
-                            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
-                        }
-                        resp = await client.post(url, json=payload)
-                        if resp.status_code >= 400:
-                            err_detail = ""
-                            try:
-                                err_detail = resp.json().get("error", {}).get("message", "")[:120]
-                            except Exception:
-                                err_detail = resp.text[:120]
-                            last_err = f"Gemini ({model_name}) HTTP {resp.status_code}: {err_detail}"
-                            continue
-                        data = resp.json()
-                        parts = data["candidates"][0]["content"]["parts"]
-                        raw = "".join(p.get("text", "") for p in parts).strip()
-                        unwrapped = _unwrap(_extract_json(raw))
-                        if unwrapped is not None:
-                            return unwrapped, None
-                        last_err = f"Gemini ({model_name}) returned unexpected JSON shape"
-                    except Exception as exc:
-                        last_err = f"Gemini ({model_name}) error: {str(exc)[:120]}"
-                        continue
+                for model_name in ("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"):
+                    for attempt in range(2):
+                        try:
+                            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}"
+                            payload = {
+                                "contents": [{"parts": [{"text": f"{system_prompt}\n\nUser: {text}"}]}],
+                                "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+                            }
+                            resp = await client.post(url, json=payload)
+                            if resp.status_code in (429, 503) and attempt == 0:
+                                await asyncio.sleep(0.8)
+                                continue
+                            if resp.status_code >= 400:
+                                err_detail = ""
+                                try:
+                                    err_detail = resp.json().get("error", {}).get("message", "")[:120]
+                                except Exception:
+                                    err_detail = resp.text[:120]
+                                last_err = f"Gemini ({model_name}) HTTP {resp.status_code}: {err_detail}"
+                                break
+                            data = resp.json()
+                            parts = data["candidates"][0]["content"]["parts"]
+                            raw = "".join(p.get("text", "") for p in parts).strip()
+                            unwrapped = _unwrap(_extract_json(raw))
+                            if unwrapped is not None:
+                                return unwrapped, None
+                            last_err = f"Gemini ({model_name}) returned unexpected JSON shape"
+                            break
+                        except Exception as exc:
+                            last_err = f"Gemini ({model_name}) error: {str(exc)[:120]}"
+                            break
 
             if openai_key:
                 url = "https://api.openai.com/v1/chat/completions"
