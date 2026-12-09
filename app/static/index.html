@@ -45,6 +45,9 @@
       justify-content: space-between;
       gap: 12px;
       border-bottom: 1px solid #1e293b;
+      position: sticky;
+      top: 0;
+      z-index: 30;
     }
     .brand {
       display: flex;
@@ -315,6 +318,11 @@
       padding: 10px 11px;
       background: #ffffff;
       font-size: 0.84rem;
+      transition: box-shadow 0.15s ease, border-color 0.15s ease;
+    }
+    .job-card:hover {
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.06);
+      border-color: var(--border-strong);
     }
     .job-card.delayed { border-left-color: var(--amber); background: var(--amber-soft); }
     .job-card.completed { border-left-color: #94a3b8; opacity: 0.6; }
@@ -447,11 +455,70 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 0.78rem;
     }
+    /* Summary Strip & Filter Bar */
+    .stats-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 14px;
+      box-shadow: var(--shadow);
+    }
+    .stat-label { font-size: 0.72rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+    .stat-value { font-size: 1.05rem; font-weight: 700; margin-top: 2px; color: var(--text); }
+    .stat-sub { font-size: 0.74rem; color: var(--muted); margin-top: 1px; }
+    .filter-bar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+    .filter-bar input {
+      flex: 1;
+      min-width: 220px;
+      padding: 7px 11px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      font-size: 0.84rem;
+      background: var(--surface);
+      font-family: inherit;
+    }
+    .filter-bar select {
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      font-size: 0.83rem;
+      background: var(--surface);
+      font-family: inherit;
+    }
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(21, 128, 61, 0.12);
+    }
     @keyframes gf-indeterminate {
       0% { transform: translateX(-100%); }
       100% { transform: translateX(300%); }
     }
-    @media (max-width: 600px) { .form-grid { grid-template-columns: 1fr; } }
+    @media (max-width: 640px) {
+      header { padding: 10px 14px; }
+      .tabs-bar { padding: 0 12px; }
+      .container { padding: 14px 12px 36px; }
+      .teams-grid { grid-template-columns: 1fr; }
+      .form-grid { grid-template-columns: 1fr; }
+    }
+    @media print {
+      header, .tabs-bar, #setup-screen, #main-app, .modal-backdrop:not(#routes-modal) { display: none !important; }
+      #routes-modal { position: static; background: #fff; padding: 0; display: block !important; }
+      #routes-modal .modal { box-shadow: none; max-width: 100%; max-height: none; padding: 0; }
+      #routes-modal button { display: none !important; }
+    }
   </style>
 </head>
 <body>
@@ -508,7 +575,12 @@
         <div class="brand-logo">FF</div>
         <h1>FieldFlow</h1>
         <span id="header-company" class="company-pill"></span>
-        <input id="date-picker" type="date" onchange="loadBoard()" />
+        <div style="display:flex;align-items:center;gap:4px;">
+          <button class="secondary-light small" title="Previous day" onclick="shiftDate(-1)">&lt;</button>
+          <input id="date-picker" type="date" onchange="loadBoard()" />
+          <button class="secondary-light small" title="Jump to Today" onclick="goToday()">Today</button>
+          <button class="secondary-light small" title="Next day" onclick="shiftDate(1)">&gt;</button>
+        </div>
       </div>
       <div class="header-actions">
         <span id="working-pill" style="display:none;background:rgba(255,255,255,0.15);padding:4px 10px;border-radius:999px;font-size:0.76rem;font-weight:600;">Working...</span>
@@ -608,6 +680,15 @@
             <div id="ai-response" class="ai-response"></div>
           </div>
 
+          <div id="stats-strip" class="stats-strip"></div>
+          <div class="filter-bar">
+            <input id="job-search" type="search" placeholder="Filter jobs by client, address, area, or type..." oninput="renderScheduleBoard()" />
+            <select id="job-status-filter" onchange="renderScheduleBoard()">
+              <option value="all">All Statuses</option>
+              <option value="active">Active / Scheduled</option>
+              <option value="completed">Completed</option>
+            </select>
+          </div>
           <div id="warnings-box" class="warnings-box"></div>
 
           <div id="unassigned-panel" class="panel" style="display:none; border-color:#fecaca;">
@@ -828,7 +909,8 @@
       <div class="form-grid">
         <label class="full">Street Address <input id="ej-address" /></label>
         <label>Area / Zone <select id="ej-zone"></select></label>
-        <label>Job Type <input id="ej-type" /></label>
+        <label>Job Type <input id="ej-type" list="ej-type-list" /></label>
+        <datalist id="ej-type-list"></datalist>
         <label>Duration (min) <input id="ej-dur" type="number" min="15" step="15" /></label>
         <label>Workers Needed <input id="ej-workers" type="number" min="1" max="10" /></label>
         <label>Building Type <input id="ej-building" /></label>
@@ -908,6 +990,7 @@
       <h3>Daily Crew Routes &amp; Loadout</h3>
       <div id="routes-content"></div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+        <button onclick="copyAllRoutes()">Copy All</button>
         <button onclick="window.print()">Print</button>
         <button class="primary" onclick="document.getElementById('routes-modal').style.display='none'">Close</button>
       </div>
@@ -931,7 +1014,7 @@
         </label>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
-        <button onclick="document.getElementById('fb-modal-close') && null; document.getElementById('feedback-modal').style.display='none'">Close</button>
+        <button onclick="document.getElementById('feedback-modal').style.display='none'">Close</button>
         <button class="primary" onclick="submitFeedback()">Submit Feedback</button>
       </div>
       <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);">
@@ -958,6 +1041,19 @@
   <script>
     let boardData = null;
     let _inFlight = 0;
+    let _routesCache = [];
+
+    function shiftDate(days) {
+      const dp = document.getElementById("date-picker");
+      const base = dp.value ? new Date(dp.value + "T12:00:00") : new Date();
+      base.setDate(base.getDate() + days);
+      dp.value = base.toISOString().slice(0, 10);
+      loadBoard();
+    }
+    function goToday() {
+      document.getElementById("date-picker").value = new Date().toISOString().slice(0, 10);
+      loadBoard();
+    }
 
     if (localStorage.getItem("gf_tip_dismissed")) {
       document.getElementById("welcome-tip").style.display = "none";
@@ -1215,16 +1311,24 @@
 
     async function openRoutesModal() {
       const data = await api(`/api/routes?target_date=${currentDate()}`);
-      document.getElementById("routes-content").innerHTML = data.routes.map(r => `
-        <div class="route-box">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong>${r.team_name}</strong>
-            <button class="small" onclick='navigator.clipboard.writeText(${JSON.stringify(r.text)})'>Copy</button>
+      _routesCache = data.routes || [];
+      document.getElementById("routes-content").innerHTML = _routesCache.length
+        ? _routesCache.map(r => `
+          <div class="route-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong>${r.team_name}</strong>
+              <button class="small" onclick='navigator.clipboard.writeText(${JSON.stringify(r.text)})'>Copy</button>
+            </div>
+            <pre>${r.text}</pre>
           </div>
-          <pre>${r.text}</pre>
-        </div>
-      `).join("");
+        `).join("")
+        : `<div style="color:var(--muted);font-size:0.86rem;">No crew routes scheduled for this date.</div>`;
       document.getElementById("routes-modal").style.display = "flex";
+    }
+    function copyAllRoutes() {
+      if (!_routesCache.length) { alert("No routes to copy."); return; }
+      navigator.clipboard.writeText(_routesCache.map(r => r.text).join("\n\n---\n\n"));
+      showAIResponse("Copied all crew routes & loadouts to clipboard.");
     }
 
     function defaultIndustryJobType() {
@@ -1404,6 +1508,11 @@
       const zSel = document.getElementById("ej-zone");
       const zones = (boardData && boardData.zones) ? boardData.zones : ["Main Area"];
       zSel.innerHTML = zones.map(z => `<option value="${z}" ${j.zone === z ? "selected" : ""}>${z}</option>`).join("");
+      const prof = boardData && boardData.industry_profile;
+      const dl = document.getElementById("ej-type-list");
+      if (dl && prof && prof.job_types) {
+        dl.innerHTML = prof.job_types.map(jt => `<option value="${jt.value}">${jt.label}</option>`).join("");
+      }
       document.getElementById("ej-type").value = j.job_type || defaultIndustryJobType();
       document.getElementById("ej-dur").value = j.duration_minutes || 60;
       document.getElementById("ej-workers").value = j.required_workers || 3;
@@ -1648,7 +1757,8 @@
 
     async function loadBoard() {
       boardData = await api(`/api/board?target_date=${currentDate()}`);
-      document.getElementById("header-company").textContent = boardData.company_name || "";
+      const indLabel = (boardData.industry_profile && boardData.industry_profile.label) ? ` • ${boardData.industry_profile.label}` : "";
+      document.getElementById("header-company").textContent = (boardData.company_name || "") + indLabel;
       document.getElementById("undo-btn").disabled = !boardData.can_undo;
 
       if (boardData.needs_setup) {
@@ -1673,42 +1783,7 @@
       const wBox = document.getElementById("warnings-box");
       wBox.innerHTML = boardData.warnings.map(w => `<div class="alert ${w.level}">${w.message}</div>`).join("");
 
-      const unassigned = boardData.jobs.filter(j => !j.assigned_team_id || j.status === "unassigned");
-      const uPanel = document.getElementById("unassigned-panel");
-      if (unassigned.length) {
-        uPanel.style.display = "block";
-        document.getElementById("unassigned-list").innerHTML = unassigned.map(j => renderJobCard(j, boardData.teams)).join("");
-      } else {
-        uPanel.style.display = "none";
-      }
-
-      const activeTeams = boardData.teams.filter(t => t.active);
-      document.getElementById("teams-grid").innerHTML = activeTeams.map(t => {
-        const teamJobs = boardData.jobs.filter(j => j.assigned_team_id === t.id);
-        const activeCount = t.workers.filter(w => w.status === "active").length;
-        const vText = t.vehicle ? t.vehicle.name.split("(")[0].trim() : "No Vehicle";
-        return `
-          <div class="team-card">
-            <div class="team-header">
-              <div>
-                <h2 class="team-title">${t.name}</h2>
-                <div class="team-sub">${t.home_zone} • ${vText} • ${activeCount}/${t.workers.length} crew</div>
-              </div>
-              <span class="badge">${teamJobs.length} jobs</span>
-            </div>
-            <div class="team-quick-controls">
-              <span>Delay: <strong>${t.delay_minutes}m</strong></span>
-              <div>
-                <button class="small" onclick="setDelay(${t.id}, ${t.delay_minutes + 30})">+30m</button>
-                ${t.delay_minutes > 0 ? `<button class="small" onclick="setDelay(${t.id}, 0)">Clear</button>` : ""}
-              </div>
-            </div>
-            <div class="jobs-list">
-              ${teamJobs.length ? teamJobs.map(j => renderJobCard(j, boardData.teams)).join("") : `<div style="color:var(--muted);font-size:0.82rem;">No jobs scheduled.</div>`}
-            </div>
-          </div>
-        `;
-      }).join("");
+      renderScheduleBoard();
 
       const zones = boardData.zones && boardData.zones.length ? boardData.zones : ["Main Area"];
       document.getElementById("zones-list").innerHTML = zones.map(z =>
@@ -2008,10 +2083,118 @@
       await loadBoard();
     }
 
+    function renderScheduleBoard() {
+      if (!boardData) return;
+      const q = (document.getElementById("job-search")?.value || "").trim().toLowerCase();
+      const statusFilter = document.getElementById("job-status-filter")?.value || "all";
+
+      const allJobs = boardData.jobs || [];
+      const doneCount = allJobs.filter(j => j.status === "completed").length;
+      const unassignedAll = allJobs.filter(j => !j.assigned_team_id || j.status === "unassigned");
+      const activeTeams = (boardData.teams || []).filter(t => t.active);
+      const allWorkers = [...activeTeams.flatMap(t => t.workers || []), ...(boardData.floaters || [])];
+      const activeWorkers = allWorkers.filter(w => w.status === "active").length;
+      const sickWorkers = allWorkers.filter(w => w.status === "sick").length;
+      const ws = boardData.settings ? `${Math.floor(boardData.settings.work_start / 60)}:${String(boardData.settings.work_start % 60).padStart(2, "0")}` : "8:00";
+      const we = boardData.settings ? `${Math.floor(boardData.settings.work_end / 60)}:${String(boardData.settings.work_end % 60).padStart(2, "0")}` : "17:00";
+      const bb = boardData.settings ? boardData.settings.break_buffer : 60;
+
+      document.getElementById("stats-strip").innerHTML = `
+        <div class="stat-card">
+          <div class="stat-label">Today's Jobs</div>
+          <div class="stat-value">${doneCount} / ${allJobs.length} Done</div>
+          <div class="stat-sub">${allJobs.length - doneCount} remaining</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Active Crews</div>
+          <div class="stat-value">${activeTeams.length} Teams</div>
+          <div class="stat-sub">${activeWorkers} active${sickWorkers ? ` • ${sickWorkers} sick` : ""}</div>
+        </div>
+        <div class="stat-card" style="${unassignedAll.length ? "border-color:#fecaca;background:var(--red-soft);" : ""}">
+          <div class="stat-label">Unassigned</div>
+          <div class="stat-value" style="color:${unassignedAll.length ? "var(--red)" : "var(--accent)"};">${unassignedAll.length}</div>
+          <div class="stat-sub">${unassignedAll.length ? "Needs crew assignment" : "All jobs covered"}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Workday Window</div>
+          <div class="stat-value">${ws} – ${we}</div>
+          <div class="stat-sub">${bb}m lunch/break buffer</div>
+        </div>
+      `;
+
+      const matchesFilter = (j) => {
+        if (statusFilter === "active" && j.status === "completed") return false;
+        if (statusFilter === "completed" && j.status !== "completed") return false;
+        if (!q) return true;
+        return [j.client_name, j.address, j.zone, j.job_type, j.notes].some(v => (v || "").toLowerCase().includes(q));
+      };
+
+      const unassigned = unassignedAll.filter(matchesFilter);
+      const uPanel = document.getElementById("unassigned-panel");
+      if (unassigned.length) {
+        uPanel.style.display = "block";
+        document.getElementById("unassigned-list").innerHTML = unassigned.map(j => renderJobCard(j, boardData.teams)).join("");
+      } else {
+        uPanel.style.display = "none";
+      }
+
+      if (!activeTeams.length) {
+        document.getElementById("teams-grid").innerHTML = `
+          <div class="panel" style="grid-column:1/-1;text-align:center;padding:28px;">
+            <h3 style="margin-bottom:6px;">No Active Crews for Today</h3>
+            <div style="font-size:0.86rem;color:var(--muted);margin-bottom:14px;">Auto-form crews from your available workers &amp; vehicles, or manage teams in Crews &amp; Vehicles.</div>
+            <div style="display:flex;justify-content:center;gap:8px;flex-wrap:wrap;">
+              <button class="primary" onclick="autoFormTeams()">Auto-Form Teams for Today</button>
+              <button onclick="document.querySelectorAll('.tab-btn')[1].click()">Open Crews &amp; Vehicles</button>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      document.getElementById("teams-grid").innerHTML = activeTeams.map(t => {
+        const teamJobs = allJobs.filter(j => j.assigned_team_id === t.id && matchesFilter(j));
+        const totalTeamJobs = allJobs.filter(j => j.assigned_team_id === t.id).length;
+        const activeCount = t.workers.filter(w => w.status === "active").length;
+        const vText = t.vehicle ? t.vehicle.name.split("(")[0].trim() : "No Vehicle";
+        return `
+          <div class="team-card">
+            <div class="team-header">
+              <div>
+                <h2 class="team-title">${t.name}</h2>
+                <div class="team-sub">${t.home_zone} • ${vText} • ${activeCount}/${t.workers.length} crew</div>
+              </div>
+              <span class="badge">${totalTeamJobs} jobs</span>
+            </div>
+            <div class="team-quick-controls">
+              <span>Delay: <strong>${t.delay_minutes}m</strong></span>
+              <div>
+                <button class="small" onclick="setDelay(${t.id}, ${t.delay_minutes + 30})">+30m</button>
+                ${t.delay_minutes > 0 ? `<button class="small" onclick="setDelay(${t.id}, 0)">Clear</button>` : ""}
+              </div>
+            </div>
+            <div class="jobs-list">
+              ${teamJobs.length ? teamJobs.map(j => renderJobCard(j, boardData.teams)).join("") : `<div style="color:var(--muted);font-size:0.82rem;">${q || statusFilter !== "all" ? "No matching jobs." : "No jobs scheduled."}</div>`}
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
     initApp();
     checkForAppUpdate();
     setInterval(checkForAppUpdate, 60000);
     window.addEventListener("focus", checkForAppUpdate);
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        document.querySelectorAll(".modal-backdrop").forEach(m => { m.style.display = "none"; });
+      }
+    });
+    document.querySelectorAll(".modal-backdrop").forEach(backdrop => {
+      backdrop.addEventListener("click", (e) => {
+        if (e.target === backdrop) backdrop.style.display = "none";
+      });
+    });
   </script>
 </body>
 </html>
