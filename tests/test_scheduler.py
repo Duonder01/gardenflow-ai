@@ -742,3 +742,50 @@ def test_industry_adaptive_onboarding_and_packing_list(tmp_path):
         assert "Steam Cleaner" in board["teams"][0]["packing_list"]
     finally:
         app.dependency_overrides.clear()
+
+
+def test_skill_fallback_and_tomorrow_specialist_suggestion(db):
+    from app.models import CompanyAccount
+    from app.scheduler import rebalance_schedule
+
+    co = CompanyAccount(company_name="SkillCo", email="skill@test.com", password_hash="x", industry="landscaping")
+    db.add(co)
+    db.flush()
+
+    # Team A has mowing only; Team B has hedging (related to tree_work); Sam has tree_work but is off today
+    v1 = Vehicle(company_id=co.id, name="Truck 1", vehicle_type="truck", capacity=4, status="available")
+    v2 = Vehicle(company_id=co.id, name="Truck 2", vehicle_type="truck", capacity=4, status="available")
+    db.add_all([v1, v2])
+    db.flush()
+
+    t1 = Team(company_id=co.id, name="Team Alpha", home_zone="Central", vehicle_id=v1.id, active=True)
+    t2 = Team(company_id=co.id, name="Team Bravo", home_zone="Central", vehicle_id=v2.id, active=True)
+    db.add_all([t1, t2])
+    db.flush()
+
+    db.add_all([
+        Worker(company_id=co.id, name="W1", team_id=t1.id, can_drive=True, status="active", skills="mowing"),
+        Worker(company_id=co.id, name="W2", team_id=t2.id, can_drive=True, status="active", skills="hedging"),
+        Worker(company_id=co.id, name="Sam Specialist", team_id=None, can_drive=True, status="off", skills="tree_work"),
+    ])
+    db.add(Job(
+        company_id=co.id,
+        client_name="Elm Tree Client",
+        address="88 Elm St",
+        zone="Central",
+        job_type="tree_work",
+        required_skill="tree_work",
+        duration_minutes=60,
+        required_workers=1,
+        required_vehicle_type="truck",
+        scheduled_date="2026-12-08",
+        status="unassigned",
+    ))
+    db.commit()
+
+    res = rebalance_schedule(db, "2026-12-08", reason="Test skill fallback", company_id=co.id)
+    job = db.query(Job).filter(Job.client_name == "Elm Tree Client").first()
+    # Must NOT drop the job; should pick Team Bravo (closest skill 'hedging') over Team Alpha ('mowing')
+    assert job.status == "scheduled"
+    assert job.assigned_team_id == t2.id
+    assert any("Sam Specialist" in w["message"] and "2026-12-09" in w["message"] for w in res["warnings"])

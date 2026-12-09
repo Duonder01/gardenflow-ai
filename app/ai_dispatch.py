@@ -6,7 +6,7 @@ import re
 import httpx
 from sqlalchemy.orm import Session
 
-from datetime import date, datetime
+from datetime import date, timedelta, datetime
 from app.models import EventLog, Job, Team, Vehicle, Worker, WorkerAvailability, Zone
 from app.scheduler import (
     _cascade_team_times,
@@ -29,13 +29,19 @@ from app.models import AppSetting, Client, CompanyAccount, EventLog
 
 def _build_context(db: Session, target_date: str | None = None, company_id: int | None = None) -> dict:
     d = target_date or date.today().isoformat()
+    try:
+        tom = (date.fromisoformat(d) + timedelta(days=1)).isoformat()
+    except ValueError:
+        tom = d
     jobs_q = _sc(db.query(Job), Job, company_id).filter(Job.scheduled_date == d)
     ws, we, bb, _ = get_schedule_settings(db, company_id=company_id)
     avails = _sc(db.query(WorkerAvailability), WorkerAvailability, company_id).filter(WorkerAvailability.date == d).all()
+    tom_avails = _sc(db.query(WorkerAvailability), WorkerAvailability, company_id).filter(WorkerAvailability.date == tom).all()
     acc = db.query(CompanyAccount).filter(CompanyAccount.id == company_id).first() if company_id else None
     return {
         "industry": acc.industry if acc else "landscaping",
         "target_date": d,
+        "tomorrow_date": tom,
         "settings": {"work_start_min": ws, "work_end_min": we, "break_buffer_min": bb},
         "warnings": [w["message"] for w in get_warnings(db, d, company_id=company_id)],
         "zones": [z.name for z in _sc(db.query(Zone), Zone, company_id).all()],
@@ -58,6 +64,10 @@ def _build_context(db: Session, target_date: str | None = None, company_id: int 
         "worker_availabilities_today": [
             {"worker_id": a.worker_id, "from_min": a.available_from, "until_min": a.available_until, "note": a.note}
             for a in avails
+        ],
+        "worker_availabilities_tomorrow": [
+            {"worker_id": a.worker_id, "from_min": a.available_from, "until_min": a.available_until, "note": a.note}
+            for a in tom_avails
         ],
         "teams": [
             {"id": t.id, "name": t.name, "active": t.active, "home_zone": t.home_zone, "vehicle_id": t.vehicle_id, "delay_minutes": t.delay_minutes}
@@ -307,9 +317,12 @@ async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
         return None
 
     system_prompt = (
-        "You are an intelligent AI dispatcher for a gardening/landscaping company. "
-        "Reason about ANY real-world situation (broken equipment, gas/fuel savings, client schedules, weather, worker swaps, partial restrictions) "
+        "You are an intelligent AI dispatcher for a field-service company. "
+        "Reason about ANY real-world situation (broken equipment, gas/fuel savings, client schedules, weather, worker swaps, partial restrictions, skill gaps, future availability) "
         "and output a JSON array of actions to fix the schedule.\n"
+        "IMPORTANT REASONING RULES:\n"
+        "1. Skills: Prefer teams with the exact required skill first. If NO active team today has the exact skill, NEVER drop/remove the job solely for missing that skill — assign it to the team with the closest related skill (e.g., hedging/pruning for tree_work, maintenance for diagnostic, weekly_service for green_pool, deep_clean for move_out) and explain the reasoning in a note.\n"
+        "2. Tomorrow Specialists & Client Approval: Check workers who are off/sick today vs available tomorrow (`tomorrow_date`, `worker_availabilities_tomorrow`). If a specialist with the exact skill is off today but available tomorrow, suggest moving the job to tomorrow in a `note` action and explicitly ask if the client approves — ONLY use `reschedule_job` if the user confirmed the client is okay with moving it.\n"
         "You can combine high-level actions AND universal low-level edits:\n"
         '- {"action": "sick_call", "worker_id": <int>}\n'
         '- {"action": "worker_active", "worker_id": <int>}\n'
@@ -317,6 +330,7 @@ async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
         '- {"action": "vehicle_issue", "vehicle_id": <int>, "status": "maintenance"}\n'
         '- {"action": "vehicle_restrict", "vehicle_id": <int>, "remove_equipment": [<str>], "restrict_tag": "no_wheeled", "reason": <str>}\n'
         '- {"action": "reassign_job", "job_id": <int>, "team_id": <int|null>, "start_minute": <int|null>, "notes": <str>}\n'
+        '- {"action": "reschedule_job", "job_id": <int>, "new_date": "YYYY-MM-DD", "reason": <str>}  (only move a job to another date when the user confirms client approval or requests a date change)\n'
         '- {"action": "update_job_constraints", "job_id": <int>, "window_start": <int|null>, "window_end": <int|null>, "required_vehicle_type": <str|null>, "required_equipment": <str|null>, "notes": <str>}\n'
         '- {"action": "move_worker", "worker_id": <int>, "team_id": <int|null>, "status": "active"|"sick"|"off"}\n'
         '- {"action": "set_worker_availability", "worker_id": <int>, "date": "YYYY-MM-DD", "available_from": <int|null>, "available_until": <int|null>, "note": <str>}  (use when a worker has limited hours on a specific future or current date, e.g. until 13:30 = 810)\n'
@@ -496,6 +510,22 @@ async def execute_parsed_actions(db: Session, parsed: list[dict], target_date: s
                     j.notes = f"{j.notes} | {act['notes']}".strip(" |")
                 needs_cascade = True
                 summaries.append(f"Updated job {j.client_name}.")
+        elif kind == "reschedule_job" and act.get("job_id") and act.get("new_date"):
+            ensure_snap()
+            j = _sc(db.query(Job), Job, company_id).filter(Job.id == int(act["job_id"])).first()
+            if j:
+                old_date = j.scheduled_date
+                new_date = str(act["new_date"]).strip()[:20]
+                j.scheduled_date = new_date
+                j.assigned_team_id = None
+                j.start_minute = None
+                j.status = "unassigned"
+                if act.get("reason"):
+                    j.notes = f"{j.notes} | Rescheduled from {old_date}: {act['reason']}".strip(" |")
+                db.flush()
+                rebalance_schedule(db, new_date, reason=f"Rescheduled {j.client_name} from {old_date}", snap=low_level_snap, company_id=company_id)
+                needs_cascade = True
+                summaries.append(f"Moved {j.client_name} from {old_date} to {new_date} and optimized {new_date}.")
         elif kind == "update_job_constraints" and act.get("job_id"):
             ensure_snap()
             j = _sc(db.query(Job), Job, company_id).filter(Job.id == int(act["job_id"])).first()

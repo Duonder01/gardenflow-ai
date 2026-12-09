@@ -236,18 +236,128 @@ def vehicle_allows_job(team: Team, job: Job) -> tuple[bool, str]:
     return True, "OK"
 
 
+SKILL_AFFINITIES: dict[str, list[str]] = {
+    # Landscaping
+    "mowing": ["cleanup", "weeding", "hedging", "general"],
+    "hedging": ["pruning", "tree_work", "mowing", "cleanup"],
+    "pruning": ["hedging", "tree_work", "planting"],
+    "tree_work": ["pruning", "hedging", "cleanup"],
+    "planting": ["weeding", "pruning", "cleanup"],
+    "weeding": ["planting", "mowing", "cleanup"],
+    "cleanup": ["mowing", "weeding", "hedging"],
+    # HVAC / Plumbing / Electrical
+    "diagnostic": ["maintenance", "emergency", "installation", "service_call"],
+    "maintenance": ["diagnostic", "service_call", "installation", "inspection"],
+    "installation": ["maintenance", "diagnostic", "service_call"],
+    "emergency": ["diagnostic", "maintenance", "service_call"],
+    # Cleaning
+    "standard_clean": ["commercial_clean", "deep_clean", "move_out"],
+    "deep_clean": ["move_out", "standard_clean", "commercial_clean"],
+    "move_out": ["deep_clean", "standard_clean"],
+    "commercial_clean": ["standard_clean", "deep_clean"],
+    "window_clean": ["standard_clean", "deep_clean"],
+    # Pool & Spa
+    "weekly_service": ["green_pool", "pool_opening", "filter_repair"],
+    "filter_repair": ["pool_opening", "weekly_service", "green_pool"],
+    "pool_opening": ["weekly_service", "filter_repair"],
+    "green_pool": ["weekly_service", "filter_repair"],
+    # Moving & Junk Removal
+    "local_move": ["delivery", "packing", "junk_haul"],
+    "junk_haul": ["local_move", "delivery"],
+    "packing": ["local_move", "delivery"],
+    "delivery": ["local_move", "packing"],
+    # Generic
+    "service_call": ["maintenance", "inspection", "diagnostic", "installation"],
+    "inspection": ["service_call", "maintenance", "diagnostic"],
+}
+
+
+def _worker_skills(w: Worker) -> set[str]:
+    return {s.strip().lower() for s in (w.skills or "").split(",") if s.strip()}
+
+
+def assess_team_skill(workers: list[Worker], required_skill: str | None) -> tuple[str, int, str]:
+    """Evaluate how well a crew's skills match required_skill: exact -> related -> general fallback."""
+    if not required_skill or not required_skill.strip():
+        return "exact", 0, "no specific skill required"
+    req = required_skill.strip().lower()
+    all_skills: set[str] = set()
+    for w in workers:
+        all_skills |= _worker_skills(w)
+
+    if req in all_skills:
+        return "exact", 0, f"exact skill '{req}'"
+
+    related = SKILL_AFFINITIES.get(req, [])
+    for cand in related:
+        if cand in all_skills:
+            return "related", 1200, f"closest skill '{cand}' for '{req}'"
+
+    req_tokens = {t for t in req.replace("-", "_").split("_") if len(t) > 2}
+    for s in sorted(all_skills):
+        s_tokens = {t for t in s.replace("-", "_").split("_") if len(t) > 2}
+        if (req_tokens & s_tokens) or req in s or s in req:
+            return "related", 1200, f"closest skill '{s}' for '{req}'"
+
+    if "general" in all_skills or "all" in all_skills or "lead" in all_skills:
+        return "related", 1400, f"general/lead crew for '{req}'"
+
+    return "general", 2400, f"no exact '{req}' specialist — general crew coverage"
+
+
+def find_tomorrow_specialists(
+    db: Session,
+    required_skill: str | None,
+    target_date: str,
+    company_id: int | None = None,
+) -> tuple[str, list[str]]:
+    """Find workers with required_skill who are off/unavailable today but available tomorrow."""
+    if not required_skill or not required_skill.strip():
+        return "", []
+    req = required_skill.strip().lower()
+    try:
+        tomorrow = (date.fromisoformat(target_date) + timedelta(days=1)).isoformat()
+    except ValueError:
+        return "", []
+
+    workers = _sc(db.query(Worker), Worker, company_id).all()
+    specialists: list[str] = []
+    for w in workers:
+        if req not in _worker_skills(w):
+            continue
+        # Only suggest if they aren't already an active available worker today
+        avail_today = w.status == "active" and worker_available_for_window(db, w, target_date, None, None)
+        if avail_today:
+            continue
+        # Check tomorrow's WorkerAvailability override (if any)
+        tom_av = (
+            db.query(WorkerAvailability)
+            .filter(WorkerAvailability.worker_id == w.id, WorkerAvailability.date == tomorrow)
+            .first()
+        )
+        if tom_av is not None:
+            if tom_av.available_until is not None and tom_av.available_from is not None and tom_av.available_until <= tom_av.available_from:
+                continue
+            if tom_av.available_until is not None and tom_av.available_until <= 480:
+                continue
+        specialists.append(w.name)
+    return tomorrow, specialists
+
+
 def has_skill(team: Team, required_skill: str) -> bool:
     if not required_skill:
         return True
-    req = required_skill.strip().lower()
-    for w in active_workers(team):
-        skills = {s.strip().lower() for s in (w.skills or "").split(",") if s.strip()}
-        if req in skills:
-            return True
-    return False
+    match_level, _, _ = assess_team_skill(active_workers(team), required_skill)
+    return match_level == "exact"
 
 
-def can_team_do_job(team: Team, job: Job, db: Session | None = None, cand_start: int | None = None) -> tuple[bool, str]:
+def can_team_do_job(
+    team: Team,
+    job: Job,
+    db: Session | None = None,
+    cand_start: int | None = None,
+    allow_skill_fallback: bool = True,
+) -> tuple[bool, str]:
     if not team.active:
         return False, "Team is inactive"
     if not team.vehicle or team.vehicle.status != "available":
@@ -266,9 +376,9 @@ def can_team_do_job(team: Team, job: Job, db: Session | None = None, cand_start:
         return False, "No active driver available for this time"
     if len(workers) < job.required_workers:
         return False, f"Needs {job.required_workers} available workers, only {len(workers)} available"
-    if job.required_skill:
-        req = job.required_skill.strip().lower()
-        if not any(req in {s.strip().lower() for s in (w.skills or "").split(",") if s.strip()} for w in workers):
+    if job.required_skill and not allow_skill_fallback:
+        match_level, _, _ = assess_team_skill(workers, job.required_skill)
+        if match_level != "exact":
             return False, f"No available worker with skill: {job.required_skill}"
     return True, "OK"
 
@@ -504,10 +614,12 @@ def get_warnings(db: Session, target_date: str, company_id: int | None = None) -
     jobs = _sc(db.query(Job), Job, company_id).filter(Job.scheduled_date == target_date).all()
     for job in jobs:
         if job.status == "unassigned" or job.assigned_team_id is None:
+            tom_date, tom_specs = find_tomorrow_specialists(db, job.required_skill, target_date, company_id=company_id)
+            spec_note = f" Specialist {', '.join(tom_specs)} is available tomorrow ({tom_date}) if client approves rescheduling." if tom_specs else ""
             warnings.append({
                 "level": "critical",
                 "job_id": job.id,
-                "message": f"Unassigned job: {job.client_name} ({job.job_type}, needs {job.required_workers} workers, vehicle: {job.required_vehicle_type}).",
+                "message": f"Unassigned job: {job.client_name} ({job.job_type}, needs {job.required_workers} workers, vehicle: {job.required_vehicle_type}).{spec_note}",
             })
         elif job.team:
             ok, reason = can_team_do_job(job.team, job, db=db)
@@ -517,7 +629,17 @@ def get_warnings(db: Session, target_date: str, company_id: int | None = None) -
                     "job_id": job.id,
                     "message": f"{job.client_name} assigned to {job.team.name} cannot proceed: {reason}.",
                 })
-            elif job.window_end is not None and job.start_minute is not None and (job.start_minute + job.duration_minutes) > job.window_end and job.status != "completed":
+            elif job.required_skill and job.status != "completed":
+                match_level, _, detail = assess_team_skill(active_workers(job.team), job.required_skill)
+                if match_level != "exact":
+                    tom_date, tom_specs = find_tomorrow_specialists(db, job.required_skill, target_date, company_id=company_id)
+                    spec_note = f" Note: {', '.join(tom_specs)} has '{job.required_skill}' and may be available tomorrow ({tom_date}) if the client is okay rescheduling." if tom_specs else ""
+                    warnings.append({
+                        "level": "warning",
+                        "job_id": job.id,
+                        "message": f"{job.client_name} on {job.team.name}: {detail}.{spec_note}",
+                    })
+            if job.team and job.window_end is not None and job.start_minute is not None and (job.start_minute + job.duration_minutes) > job.window_end and job.status != "completed":
                 warnings.append({
                     "level": "warning",
                     "job_id": job.id,
@@ -583,6 +705,7 @@ def rebalance_schedule(db: Session, target_date: str, reason: str = "Manual reba
         best_team: Team | None = None
         best_score = float("inf")
         best_start = work_start
+        best_skill_info: tuple[str, int, str] = ("exact", 0, "")
 
         for team in teams:
             last_zone = team_last_zone.get(team.id, team.home_zone)
@@ -594,20 +717,22 @@ def rebalance_schedule(db: Session, target_date: str, reason: str = "Manual reba
             cand_start = max(team_cursor[team.id] + travel, work_start + (team.delay_minutes or 0))
             if job.window_start is not None:
                 cand_start = max(cand_start, job.window_start)
-            ok, _ = can_team_do_job(team, job, db=db, cand_start=cand_start)
+            ok, _ = can_team_do_job(team, job, db=db, cand_start=cand_start, allow_skill_fallback=True)
             if not ok:
                 continue
             cand_end = cand_start + job.duration_minutes
 
+            skill_match, skill_penalty, skill_detail = assess_team_skill(active_workers(team), job.required_skill)
             overtime_penalty = max(0, cand_end - eff_end) * 10
             window_penalty = max(0, cand_end - job.window_end) * 15 if job.window_end is not None else 0
             zone_penalty = 0 if job.zone == last_zone or job.zone == team.home_zone else 45
-            score = cand_end + overtime_penalty + window_penalty + zone_penalty
+            score = cand_end + overtime_penalty + window_penalty + zone_penalty + skill_penalty
 
             if score < best_score:
                 best_score = score
                 best_team = team
                 best_start = cand_start
+                best_skill_info = (skill_match, skill_penalty, skill_detail)
 
         if best_team is not None:
             job.assigned_team_id = best_team.id
@@ -615,7 +740,13 @@ def rebalance_schedule(db: Session, target_date: str, reason: str = "Manual reba
             job.status = "delayed" if (best_team.delay_minutes or 0) > 0 else "scheduled"
             team_cursor[best_team.id] = best_start + job.duration_minutes
             team_last_zone[best_team.id] = job.zone
-            moved.append(f"Assigned {job.client_name} to {best_team.name} at {fmt_time(best_start)}")
+            note = ""
+            if best_skill_info[0] != "exact":
+                note = f" ({best_skill_info[2]})"
+                tom_date, tom_specs = find_tomorrow_specialists(db, job.required_skill, target_date, company_id=company_id)
+                if tom_specs:
+                    note += f" — or {', '.join(tom_specs)} is available tomorrow ({tom_date}) if client agrees"
+            moved.append(f"Assigned {job.client_name} to {best_team.name} at {fmt_time(best_start)}{note}")
         else:
             job.status = "unassigned"
             job.start_minute = None
