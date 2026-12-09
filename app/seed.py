@@ -3,8 +3,8 @@ from sqlalchemy.orm import Session
 from app.models import EventLog, Job, Team, Vehicle, Worker, Zone
 
 
-def seed_demo_data(db: Session, target_date: str | None = None, company_id: int | None = None) -> None:
-    """Populate realistic 18-worker landscaping company data if the company has no teams."""
+def seed_demo_data(db: Session, target_date: str | None = None, company_id: int | None = None, industry: str = "landscaping") -> None:
+    """Populate realistic sample company data tailored to the selected industry."""
     q = db.query(Team)
     if company_id is not None:
         q = q.filter(Team.company_id == company_id)
@@ -12,6 +12,33 @@ def seed_demo_data(db: Session, target_date: str | None = None, company_id: int 
         return
 
     today = target_date or date.today().isoformat()
+
+    if industry != "landscaping":
+        from app.industries import get_industry_profile
+        prof = get_industry_profile(industry)
+        for zname in ["Central", "North District", "South District"]:
+            db.add(Zone(company_id=company_id, name=zname))
+        db.flush()
+        v1_cfg = prof["default_vehicles"][0]
+        v2_cfg = prof["default_vehicles"][1] if len(prof["default_vehicles"]) > 1 else prof["default_vehicles"][0]
+        v1 = Vehicle(company_id=company_id, name=v1_cfg["name"], vehicle_type=v1_cfg["type"], capacity=v1_cfg["cap"], equipment="", status="available")
+        v2 = Vehicle(company_id=company_id, name=v2_cfg["name"], vehicle_type=v2_cfg["type"], capacity=v2_cfg["cap"], equipment="", status="available")
+        db.add_all([v1, v2])
+        db.flush()
+        t1 = Team(company_id=company_id, name="Team 1", home_zone="Central", vehicle_id=v1.id, delay_minutes=0, active=True)
+        t2 = Team(company_id=company_id, name="Team 2", home_zone="North District", vehicle_id=v2.id, delay_minutes=0, active=True)
+        db.add_all([t1, t2])
+        db.flush()
+        sk = prof["default_skills"]
+        for name, cd, tid in [("Alex Rivera", True, t1.id), ("Jordan Lee", False, t1.id), ("Sam Chen", True, t2.id), ("Taylor Brooks", False, t2.id)]:
+            db.add(Worker(company_id=company_id, name=name, skills=sk, can_drive=cd, status="active", team_id=tid))
+        jt1 = prof["job_types"][0]["value"]
+        jt2 = prof["job_types"][1]["value"] if len(prof["job_types"]) > 1 else jt1
+        db.add(Job(company_id=company_id, client_name="Sample Client A", address="100 Main St", zone="Central", job_type=jt1, duration_minutes=60, required_workers=1, required_vehicle_type="any", scheduled_date=today, start_minute=480, assigned_team_id=t1.id, status="scheduled"))
+        db.add(Job(company_id=company_id, client_name="Sample Client B", address="240 Oak Ave", zone="North District", job_type=jt2, duration_minutes=90, required_workers=1, required_vehicle_type="any", scheduled_date=today, start_minute=480, assigned_team_id=t2.id, status="scheduled"))
+        db.add(EventLog(company_id=company_id, event_type="seed", description=f"Initialized {prof['label']} sample schedule for {today}."))
+        db.commit()
+        return
 
     for zname in ["Central", "Oakwood", "Riverside", "Maple Grove", "Downtown"]:
         zq = db.query(Zone).filter(Zone.name == zname)

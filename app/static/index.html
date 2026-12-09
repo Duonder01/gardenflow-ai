@@ -638,7 +638,7 @@
               <input id="new-worker-name" placeholder="New worker name..." style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
               <select id="new-worker-team" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;"></select>
               <label style="font-size:0.82rem;display:flex;align-items:center;gap:4px;"><input id="new-worker-driver" type="checkbox" /> Can Drive</label>
-              <input id="new-worker-skills" placeholder="Skills (e.g. mowing,hedging)" value="mowing,hedging" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
+              <input id="new-worker-skills" placeholder="Skills (comma-separated)" value="" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
               <button class="primary small" onclick="quickAddWorker()">+ Add Worker</button>
             </div>
           </div>
@@ -677,8 +677,18 @@
           </div>
 
           <div class="panel">
-            <h3>Workday Hours &amp; Break Buffer</h3>
+            <h3>Company Settings, Workday Hours &amp; Break Buffer</h3>
             <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:0.84rem;">
+              <label>Industry:
+                <select id="cfg-industry" style="padding:6px 8px;border:1px solid var(--border);border-radius:7px;">
+                  <option value="landscaping">Landscaping &amp; Lawn Care</option>
+                  <option value="cleaning">Cleaning &amp; Janitorial</option>
+                  <option value="pool">Pool &amp; Spa Service</option>
+                  <option value="trades">HVAC / Plumbing / Electrical</option>
+                  <option value="moving">Moving &amp; Junk Removal</option>
+                  <option value="custom">Other Field Service</option>
+                </select>
+              </label>
               <label>Start:
                 <select id="cfg-start" style="padding:6px 8px;border:1px solid var(--border);border-radius:7px;">
                   <option value="360">6:00 AM</option>
@@ -1230,6 +1240,7 @@
           work_start: parseInt(document.getElementById("cfg-start").value, 10),
           work_end: parseInt(document.getElementById("cfg-end").value, 10),
           break_buffer: parseInt(document.getElementById("cfg-break").value, 10) || 0,
+          industry: document.getElementById("cfg-industry").value,
           target_date: currentDate(),
         }),
       });
@@ -1264,6 +1275,14 @@
         document.getElementById("j-type").innerHTML = (prof.job_types || []).map(jt =>
           `<option value="${jt.value}">${jt.label}</option>`
         ).join("") + `<option value="other">Other (type your own)...</option>`;
+        document.getElementById("j-equip").innerHTML = `<option value="">Standard</option>` +
+          (prof.equipment_options || []).map(eq => `<option value="${eq.value}">${eq.label}</option>`).join("");
+        if (prof.templates && prof.templates[0]) {
+          const t0 = prof.templates[0];
+          document.getElementById("j-dur").value = t0.dur;
+          document.getElementById("j-workers").value = t0.workers;
+          document.getElementById("j-vehicle").value = t0.vehicle;
+        }
         toggleCustomJobType();
       }
       const zSel = document.getElementById("j-zone");
@@ -1676,6 +1695,13 @@
         document.getElementById("cfg-start").value = String(boardData.settings.work_start);
         document.getElementById("cfg-end").value = String(boardData.settings.work_end);
         document.getElementById("cfg-break").value = String(boardData.settings.break_buffer);
+      }
+      if (boardData.industry) {
+        document.getElementById("cfg-industry").value = boardData.industry;
+      }
+      if (boardData.industry_profile && boardData.industry_profile.default_skills) {
+        const skInp = document.getElementById("new-worker-skills");
+        if (!skInp.value) skInp.value = boardData.industry_profile.default_skills;
       }
 
       document.getElementById("crews-manage-grid").innerHTML = boardData.teams.map(t => `

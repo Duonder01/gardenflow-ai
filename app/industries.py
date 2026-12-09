@@ -31,6 +31,11 @@ INDUSTRY_PROFILES: dict[str, dict] = {
             {"name": "Truck 1", "type": "truck", "cap": 5},
             {"name": "Van 1", "type": "van", "cap": 5},
         ],
+        "equipment_options": [
+            {"value": "mower_trailer", "label": "Mower Trailer"},
+            {"value": "chipper", "label": "Chipper"},
+            {"value": "pruners", "label": "Pruners"},
+        ],
         "default_skills": "mowing,hedging",
         "ai_examples": [
             {"label": "Worker sick", "prompt": "Carlos called in sick today"},
@@ -64,6 +69,11 @@ INDUSTRY_PROFILES: dict[str, dict] = {
             {"name": "Service Van 1", "type": "van", "cap": 4},
             {"name": "Service Van 2", "type": "van", "cap": 4},
         ],
+        "equipment_options": [
+            {"value": "steam_cleaner", "label": "Steam Cleaner"},
+            {"value": "carpet_extractor", "label": "Carpet Extractor"},
+            {"value": "extension_pole", "label": "Extension Pole"},
+        ],
         "default_skills": "standard_clean,deep_clean",
         "ai_examples": [
             {"label": "Cleaner sick", "prompt": "Sarah called in sick today"},
@@ -93,6 +103,11 @@ INDUSTRY_PROFILES: dict[str, dict] = {
         "default_vehicles": [
             {"name": "Pool Truck 1", "type": "truck", "cap": 2},
             {"name": "Service Van 1", "type": "van", "cap": 3},
+        ],
+        "equipment_options": [
+            {"value": "pool_vacuum", "label": "Pool Vacuum"},
+            {"value": "chemical_kit", "label": "Chemical & Test Kit"},
+            {"value": "cover_pump", "label": "Cover Pump"},
         ],
         "default_skills": "weekly_service,filter_repair",
         "ai_examples": [
@@ -124,6 +139,11 @@ INDUSTRY_PROFILES: dict[str, dict] = {
             {"name": "Service Van 1", "type": "van", "cap": 3},
             {"name": "Box Truck 1", "type": "truck", "cap": 4},
         ],
+        "equipment_options": [
+            {"value": "diagnostic_kit", "label": "Diagnostic Kit"},
+            {"value": "brazing_kit", "label": "Brazing / Pipe Kit"},
+            {"value": "heavy_dolly", "label": "Heavy Dolly"},
+        ],
         "default_skills": "maintenance,diagnostic",
         "ai_examples": [
             {"label": "Tech out", "prompt": "Alex called in sick today"},
@@ -154,6 +174,11 @@ INDUSTRY_PROFILES: dict[str, dict] = {
             {"name": "Box Truck 1", "type": "truck", "cap": 4},
             {"name": "Dump Truck 1", "type": "dump_truck", "cap": 3},
         ],
+        "equipment_options": [
+            {"value": "moving_dollies", "label": "Moving Dollies"},
+            {"value": "liftgate", "label": "Liftgate"},
+            {"value": "packing_kit", "label": "Packing Kit"},
+        ],
         "default_skills": "local_move,junk_haul",
         "ai_examples": [
             {"label": "Mover sick", "prompt": "Dave called in sick today"},
@@ -182,6 +207,10 @@ INDUSTRY_PROFILES: dict[str, dict] = {
         "default_vehicles": [
             {"name": "Vehicle 1", "type": "truck", "cap": 4},
             {"name": "Vehicle 2", "type": "van", "cap": 4},
+        ],
+        "equipment_options": [
+            {"value": "standard_kit", "label": "Standard Kit"},
+            {"value": "install_tools", "label": "Install Tools"},
         ],
         "default_skills": "service_call,maintenance",
         "ai_examples": [

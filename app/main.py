@@ -211,6 +211,7 @@ class ScheduleSettingsIn(BaseModel):
     work_start: int
     work_end: int
     break_buffer: int
+    industry: Optional[str] = None
     target_date: Optional[str] = None
 
 
@@ -766,6 +767,8 @@ def update_schedule_settings(
 ):
     cid = company.id
     d = body.target_date or date.today().isoformat()
+    if body.industry:
+        company.industry = body.industry.strip().lower()[:60]
     for k, val in [("work_start", body.work_start), ("work_end", body.work_end), ("break_buffer", body.break_buffer)]:
         row = _sc(db.query(AppSetting), AppSetting, cid).filter(AppSetting.key == k).first()
         if row:
@@ -1687,5 +1690,5 @@ def reset_demo(
     for tbl in (Job, Worker, Team, Vehicle, Zone, Client, EventLog):
         _sc(db.query(tbl), tbl, cid).delete()
     db.commit()
-    seed_demo_data(db, target_date=target_date, company_id=cid)
+    seed_demo_data(db, target_date=target_date, company_id=cid, industry=company.industry or "landscaping")
     return {"ok": True, "message": "Sample data loaded."}
