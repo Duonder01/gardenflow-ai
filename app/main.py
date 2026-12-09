@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from app.ai_dispatch import process_dispatch_command, run_location_cleanup
 from app.database import Base, engine, ensure_schema_migrations, get_db
 from app.gumroad import verify_gumroad_license
+from app.industries import INDUSTRY_PROFILES, get_industry_profile
 from app.models import (
     AppSetting,
     Client,
@@ -121,6 +122,7 @@ class RegisterIn(BaseModel):
     company_name: str
     email: str
     password: str
+    industry: str = "landscaping"
     license_key: Optional[str] = ""
 
 
@@ -267,6 +269,7 @@ class SetupWorkerIn(BaseModel):
 
 
 class CompanySetupIn(BaseModel):
+    industry: Optional[str] = None
     zones: list[str] = []
     vehicles: list[SetupVehicleIn]
     teams: list[SetupTeamIn] = []
@@ -310,6 +313,8 @@ def auth_config(gf_session: Optional[str] = Cookie(default=None), db: Session = 
         "authenticated": acc is not None,
         "company_name": acc.company_name if acc else "",
         "email": acc.email if acc else "",
+        "industry": acc.industry if acc else "landscaping",
+        "industries": {k: v["label"] for k, v in INDUSTRY_PROFILES.items()},
         "gumroad_required": bool(os.getenv("GUMROAD_PRODUCT_ID", "").strip()),
     }
 
@@ -338,6 +343,7 @@ async def auth_register(body: RegisterIn, response: Response, db: Session = Depe
         company_name=cname[:120],
         email=email[:160],
         password_hash=_hash_password(pw),
+        industry=(body.industry or "landscaping").strip().lower()[:60],
         gumroad_license_key=(body.license_key or "").strip()[:120],
     )
     db.add(acc)
@@ -436,6 +442,9 @@ def get_board(
     return {
         "date": d,
         "company_name": company.company_name,
+        "industry": company.industry or "landscaping",
+        "industry_profile": get_industry_profile(company.industry),
+        "all_industries": INDUSTRY_PROFILES,
         "needs_setup": len(teams) == 0 and len(workers) == 0 and len(vehicles) == 0,
         "can_undo": can_undo,
         "settings": {"work_start": ws, "work_end": we, "break_buffer": bb},
@@ -465,7 +474,7 @@ def get_board(
                 "home_zone": t.home_zone,
                 "delay_minutes": t.delay_minutes,
                 "active": t.active,
-                "packing_list": get_team_packing_list([j for j in jobs if j.assigned_team_id == t.id]),
+                "packing_list": get_team_packing_list([j for j in jobs if j.assigned_team_id == t.id], industry=company.industry or "landscaping"),
                 "vehicle": (
                     {
                         "id": t.vehicle.id,
@@ -584,7 +593,7 @@ def get_daily_routes(
         )
         active_names = [w.name for w in t.workers if w.status == "active"]
         vname = t.vehicle.name if t.vehicle else "No Vehicle"
-        packing = get_team_packing_list(jobs)
+        packing = get_team_packing_list(jobs, industry=company.industry or "landscaping")
         lines = [
             f"{t.name} ({d}) — {vname}",
             f"Start From: {t.home_zone}",
@@ -1404,6 +1413,8 @@ def company_setup(
         raise HTTPException(status_code=400, detail="Please add at least one vehicle.")
     if not body.workers:
         raise HTTPException(status_code=400, detail="Please add at least one worker.")
+    if body.industry:
+        company.industry = body.industry.strip().lower()[:60]
 
     for zname in body.zones:
         zn = zname.strip()

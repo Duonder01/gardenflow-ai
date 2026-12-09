@@ -462,7 +462,7 @@
         <div class="brand-logo">FF</div>
         <h2 style="margin:0;font-size:1.25rem;letter-spacing:-0.01em;">FieldFlow</h2>
       </div>
-      <p style="margin:0 0 18px;font-size:0.86rem;color:var(--muted);">AI Crew Scheduling &amp; Dispatch for Landscaping Teams</p>
+      <p style="margin:0 0 18px;font-size:0.86rem;color:var(--muted);">AI Crew Scheduling &amp; Dispatch for Field Service Teams</p>
 
       <div class="auth-tabs">
         <button id="tab-signin" class="auth-tab active" onclick="switchAuthTab('login')">Sign In</button>
@@ -478,7 +478,17 @@
       </div>
 
       <div id="register-form" class="form-grid" style="display:none;">
-        <label class="full">Company Name <input id="reg-company" placeholder="e.g. Greenleaf Landscaping" /></label>
+        <label class="full">Company Name <input id="reg-company" placeholder="e.g. Summit Field Services" /></label>
+        <label class="full">Company Type / Industry
+          <select id="reg-industry">
+            <option value="landscaping">Landscaping &amp; Lawn Care</option>
+            <option value="cleaning">Cleaning &amp; Janitorial</option>
+            <option value="pool">Pool &amp; Spa Service</option>
+            <option value="trades">HVAC / Plumbing / Electrical</option>
+            <option value="moving">Moving &amp; Junk Removal</option>
+            <option value="custom">Other Field Service</option>
+          </select>
+        </label>
         <label class="full">Work Email <input id="reg-email" type="email" placeholder="you@company.com" /></label>
         <label class="full">Password <input id="reg-pw" type="password" placeholder="At least 4 characters" /></label>
         <label id="reg-gum-wrap" class="full" style="display:none;">Gumroad License Key <input id="reg-gum" placeholder="XXXXXXXX-XXXXXXXX-..." /></label>
@@ -538,6 +548,18 @@
             <button onclick="resetDemo()">Load Sample Data</button>
           </div>
 
+          <h3 style="margin-top:16px;">0. Company Type / Industry</h3>
+          <div style="margin-bottom:12px;">
+            <select id="setup-industry" onchange="onSetupIndustryChange()" style="width:100%;padding:8px 10px;border:1px solid var(--border-strong);border-radius:7px;font-size:0.9rem;">
+              <option value="landscaping">Landscaping &amp; Lawn Care</option>
+              <option value="cleaning">Cleaning &amp; Janitorial</option>
+              <option value="pool">Pool &amp; Spa Service</option>
+              <option value="trades">HVAC / Plumbing / Electrical</option>
+              <option value="moving">Moving &amp; Junk Removal</option>
+              <option value="custom">Other Field Service</option>
+            </select>
+          </div>
+
           <h3 style="margin-top:16px;">1. Service Areas / Locations</h3>
           <div style="font-size:0.8rem;color:var(--muted);margin-bottom:6px;">Enter the neighborhoods, towns, or areas you serve.</div>
           <div id="setup-zones" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;"></div>
@@ -577,7 +599,7 @@
               <button id="opt-btn" onclick="rebalanceAll()">Optimize</button>
               <button onclick="clearTodayJobs()">Clear Day</button>
             </div>
-            <div class="quick-chips">
+            <div id="ai-examples" class="quick-chips">
               <span>Examples:</span>
               <button class="chip" onclick="usePrompt('Carlos called in sick today')">Worker sick</button>
               <button class="chip" onclick="usePrompt('Team 1 is running 45 minutes behind')">Team delayed</button>
@@ -703,12 +725,7 @@
     <div class="modal">
       <h3>New Client Job</h3>
       <div style="font-size:0.78rem;color:var(--muted);margin-bottom:6px;">Quick Templates:</div>
-      <div class="templates-row">
-        <button class="small" onclick="applyTemplate('mowing', 60, 3, 'truck', 'mower_trailer')">Lawn Mowing</button>
-        <button class="small" onclick="applyTemplate('hedging', 75, 3, 'any', '')">Hedge Trim</button>
-        <button class="small" onclick="applyTemplate('tree_work', 120, 4, 'truck', 'chipper')">Tree Work</button>
-        <button class="small" onclick="applyTemplate('planting', 90, 3, 'van', '')">Garden Beds</button>
-      </div>
+      <div id="job-templates-row" class="templates-row"></div>
       <div class="form-grid">
         <label class="full">Saved Client
           <select id="j-saved-client" onchange="fillFromSavedClient(this.value)"><option value="">-- New Client --</option></select>
@@ -1004,6 +1021,7 @@
           method: "POST",
           body: JSON.stringify({
             company_name: document.getElementById("reg-company").value,
+            industry: document.getElementById("reg-industry").value,
             email: document.getElementById("reg-email").value,
             password: document.getElementById("reg-pw").value,
             license_key: document.getElementById("reg-gum").value,
@@ -1238,6 +1256,16 @@
 
     // --- Modals: Add/Edit Job, Plan Day, Bulk/Jobber, Feedback ---
     function openAddJob() {
+      const prof = (boardData && boardData.industry_profile) ? boardData.industry_profile : null;
+      if (prof) {
+        document.getElementById("job-templates-row").innerHTML = (prof.templates || []).map(t =>
+          `<button class="small" onclick='applyTemplate(${JSON.stringify(t.type)}, ${t.dur}, ${t.workers}, ${JSON.stringify(t.vehicle)}, ${JSON.stringify(t.equip)})'>${t.label}</button>`
+        ).join("");
+        document.getElementById("j-type").innerHTML = (prof.job_types || []).map(jt =>
+          `<option value="${jt.value}">${jt.label}</option>`
+        ).join("") + `<option value="other">Other (type your own)...</option>`;
+        toggleCustomJobType();
+      }
       const zSel = document.getElementById("j-zone");
       const zones = (boardData && boardData.zones) ? boardData.zones : ["Main Area"];
       zSel.innerHTML = zones.map(z => `<option value="${z}">${z}</option>`).join("") +
@@ -1592,6 +1620,13 @@
       document.querySelector(".tabs-bar").style.display = "flex";
       document.getElementById("main-app").style.display = "block";
 
+      if (boardData.industry_profile && boardData.industry_profile.ai_examples) {
+        document.getElementById("ai-examples").innerHTML = `<span>Examples:</span>` +
+          boardData.industry_profile.ai_examples.map(ex =>
+            `<button class="chip" onclick='usePrompt(${JSON.stringify(ex.prompt)})'>${ex.label}</button>`
+          ).join("");
+      }
+
       const wBox = document.getElementById("warnings-box");
       wBox.innerHTML = boardData.warnings.map(w => `<div class="alert ${w.level}">${w.message}</div>`).join("");
 
@@ -1728,11 +1763,22 @@
       setupInitialized = true;
       setupZones = ["Main Yard"];
       renderSetupZones();
-      addSetupVehicle("Truck 1", "truck", 5);
-      addSetupVehicle("Van 1", "van", 5);
-      addSetupWorker("", "mowing,hedging", true);
-      addSetupWorker("", "mowing,hedging", false);
-      addSetupWorker("", "planting,pruning", true);
+      if (boardData && boardData.industry) {
+        document.getElementById("setup-industry").value = boardData.industry;
+      }
+      onSetupIndustryChange();
+    }
+    function onSetupIndustryChange() {
+      const ind = document.getElementById("setup-industry").value;
+      const prof = (boardData && boardData.all_industries && boardData.all_industries[ind]) ? boardData.all_industries[ind] : null;
+      document.getElementById("setup-vehicles").innerHTML = "";
+      document.getElementById("setup-workers").innerHTML = "";
+      const defVehs = (prof && prof.default_vehicles) ? prof.default_vehicles : [{ name: "Vehicle 1", type: "truck", cap: 5 }, { name: "Vehicle 2", type: "van", cap: 5 }];
+      const defSkills = (prof && prof.default_skills) ? prof.default_skills : "service,maintenance";
+      defVehs.forEach(v => addSetupVehicle(v.name, v.type, v.cap));
+      addSetupWorker("", defSkills, true);
+      addSetupWorker("", defSkills, false);
+      addSetupWorker("", defSkills, true);
     }
     function renderSetupZones() {
       document.getElementById("setup-zones").innerHTML = setupZones.map((z, i) => `
@@ -1800,7 +1846,8 @@
           can_drive: r.querySelector(".sw-drive").checked,
           skills: r.querySelector(".sw-skills").value.trim() || "mowing",
         }));
-      await api("/api/setup", { method: "POST", body: JSON.stringify({ zones: setupZones, vehicles, teams: [], workers }) });
+      const industry = document.getElementById("setup-industry").value;
+      await api("/api/setup", { method: "POST", body: JSON.stringify({ industry, zones: setupZones, vehicles, teams: [], workers }) });
       await loadBoard();
     }
     async function autoFormTeams() {

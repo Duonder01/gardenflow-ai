@@ -24,7 +24,7 @@ from app.scheduler import (
     rebalance_schedule,
     undo_last_change,
 )
-from app.models import AppSetting, Client, EventLog
+from app.models import AppSetting, Client, CompanyAccount, EventLog
 
 
 def _build_context(db: Session, target_date: str | None = None, company_id: int | None = None) -> dict:
@@ -32,7 +32,9 @@ def _build_context(db: Session, target_date: str | None = None, company_id: int 
     jobs_q = _sc(db.query(Job), Job, company_id).filter(Job.scheduled_date == d)
     ws, we, bb, _ = get_schedule_settings(db, company_id=company_id)
     avails = _sc(db.query(WorkerAvailability), WorkerAvailability, company_id).filter(WorkerAvailability.date == d).all()
+    acc = db.query(CompanyAccount).filter(CompanyAccount.id == company_id).first() if company_id else None
     return {
+        "industry": acc.industry if acc else "landscaping",
         "target_date": d,
         "settings": {"work_start_min": ws, "work_end_min": we, "break_buffer_min": bb},
         "warnings": [w["message"] for w in get_warnings(db, d, company_id=company_id)],

@@ -693,3 +693,52 @@ def test_multi_tenant_isolation_between_companies(tmp_path):
         assert len(b2["vehicles"]) == 0
     finally:
         app.dependency_overrides.clear()
+
+
+def test_industry_adaptive_onboarding_and_packing_list(tmp_path):
+    from app.database import get_db
+    from app.main import app
+
+    db_file = tmp_path / "ind.db"
+    eng = create_engine(f"sqlite:///{db_file}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=eng)
+    TestSession = sessionmaker(bind=eng)
+
+    def override_get_db():
+        s = TestSession()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        c = TestClient(app)
+        c.post("/api/auth/register", json={
+            "company_name": "Sparkle Pro Cleaning",
+            "email": "ops@sparkle.com",
+            "password": "pw123",
+            "industry": "cleaning",
+        })
+        c.post("/api/setup", json={
+            "industry": "cleaning",
+            "zones": ["Downtown"],
+            "vehicles": [{"name": "Service Van 1", "vehicle_type": "van", "capacity": 4}],
+            "workers": [{"name": "Sarah Lee", "can_drive": True, "skills": "deep_clean"}],
+        })
+        c.post("/api/jobs", json={
+            "client_name": "Metro Office",
+            "address": "100 King St",
+            "zone": "Downtown",
+            "job_type": "deep_clean",
+            "duration_minutes": 120,
+            "required_workers": 1,
+            "required_vehicle_type": "van",
+            "scheduled_date": "2026-12-08",
+        })
+        board = c.get("/api/board?target_date=2026-12-08").json()
+        assert board["industry"] == "cleaning"
+        assert any(t["type"] == "deep_clean" for t in board["industry_profile"]["templates"])
+        assert "Steam Cleaner" in board["teams"][0]["packing_list"]
+    finally:
+        app.dependency_overrides.clear()

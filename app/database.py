@@ -20,6 +20,10 @@ def ensure_schema_migrations() -> None:
     inspector = inspect(engine)
     tables = set(inspector.get_table_names())
     with engine.begin() as conn:
+        if "company_accounts" in tables:
+            ca_cols = {col["name"] for col in inspector.get_columns("company_accounts")}
+            if "industry" not in ca_cols:
+                conn.execute(text("ALTER TABLE company_accounts ADD COLUMN industry VARCHAR(60) DEFAULT 'landscaping'"))
         for tbl in ("app_settings", "zones", "clients", "vehicles", "teams", "workers", "worker_availabilities", "jobs", "event_logs", "feedbacks"):
             if tbl in tables:
                 cols = {col["name"] for col in inspector.get_columns(tbl)}

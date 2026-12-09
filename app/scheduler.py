@@ -6,6 +6,7 @@ import math
 from datetime import date, timedelta
 import httpx
 from sqlalchemy.orm import Session
+from app.industries import get_industry_profile
 from app.models import AppSetting, EventLog, Job, Team, Vehicle, Worker, WorkerAvailability, Zone
 
 WORK_START = 8 * 60            # Default 8:00 AM (480)
@@ -56,8 +57,9 @@ JOB_GEAR_MAP: dict[str, list[str]] = {
 }
 
 
-def get_team_packing_list(jobs: list[Job]) -> list[str]:
-    """Build a deduplicated morning truck/van packing checklist from a team's assigned jobs."""
+def get_team_packing_list(jobs: list[Job], industry: str = "landscaping") -> list[str]:
+    """Build a deduplicated morning vehicle packing checklist from a team's assigned jobs and industry."""
+    gear_map = get_industry_profile(industry).get("gear_map", JOB_GEAR_MAP)
     items: list[str] = []
     seen: set[str] = set()
 
@@ -74,7 +76,10 @@ def get_team_packing_list(jobs: list[Job]) -> list[str]:
             for eq in j.required_equipment.split(","):
                 add_item(eq.replace("_", " ").title())
         jtype = (j.job_type or "").strip().lower()
-        if jtype in JOB_GEAR_MAP:
+        if jtype in gear_map:
+            for gear in gear_map[jtype]:
+                add_item(gear)
+        elif jtype in JOB_GEAR_MAP:
             for gear in JOB_GEAR_MAP[jtype]:
                 add_item(gear)
         elif jtype:

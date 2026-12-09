@@ -11,6 +11,7 @@ class CompanyAccount(Base):
     company_name = Column(String(120), nullable=False)
     email = Column(String(160), unique=True, nullable=False, index=True)
     password_hash = Column(String(256), nullable=False)
+    industry = Column(String(60), default="landscaping")
     gumroad_license_key = Column(String(120), default="")
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
