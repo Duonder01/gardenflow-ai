@@ -495,7 +495,7 @@ async def _llm_parse(text: str, ctx: dict) -> tuple[list[dict] | None, str | Non
                                 {"role": "user", "content": text},
                             ],
                             "temperature": 0.1,
-                            "max_tokens": 512,
+                            "max_tokens": 1500,
                         }
                         c_resp = await client.post(f"{c_base}/v1/chat/completions", headers=c_headers, json=c_payload, timeout=45.0)
                         if c_resp.status_code >= 400:
@@ -506,7 +506,11 @@ async def _llm_parse(text: str, ctx: dict) -> tuple[list[dict] | None, str | Non
                                 err_detail = c_resp.text[:120]
                             last_err = f"Custom AI ({cm}) HTTP {c_resp.status_code}: {err_detail}"
                             continue
-                        c_raw = c_resp.json()["choices"][0]["message"]["content"].strip()
+                        c_msg = (c_resp.json().get("choices") or [{}])[0].get("message") or {}
+                        c_raw = (c_msg.get("content") or c_msg.get("reasoning") or c_msg.get("reasoning_content") or "").strip()
+                        if not c_raw:
+                            last_err = f"Custom AI ({cm}) returned empty response"
+                            continue
                         c_unwrapped = _unwrap(_extract_json(c_raw))
                         if c_unwrapped is not None:
                             return c_unwrapped, None
