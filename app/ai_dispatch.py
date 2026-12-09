@@ -468,6 +468,7 @@ async def _llm_parse(text: str, ctx: dict) -> tuple[list[dict] | None, str | Non
         async with httpx.AsyncClient(timeout=25.0) as client:
             if custom_url:
                 try:
+                    c_base = custom_url[:-3] if custom_url.endswith("/v1") else custom_url
                     c_headers = {"Authorization": f"Bearer {custom_key}"} if custom_key else {}
                     c_payload = {
                         "model": custom_model,
@@ -477,12 +478,13 @@ async def _llm_parse(text: str, ctx: dict) -> tuple[list[dict] | None, str | Non
                         ],
                         "temperature": 0.1,
                     }
-                    c_resp = await client.post(f"{custom_url}/v1/chat/completions", headers=c_headers, json=c_payload)
+                    c_resp = await client.post(f"{c_base}/v1/chat/completions", headers=c_headers, json=c_payload, timeout=45.0)
                     c_resp.raise_for_status()
                     c_raw = c_resp.json()["choices"][0]["message"]["content"].strip()
                     c_unwrapped = _unwrap(_extract_json(c_raw))
                     if c_unwrapped is not None:
                         return c_unwrapped, None
+                    last_err = "Custom AI returned unexpected JSON shape"
                 except Exception as exc:
                     last_err = f"Custom AI error: {str(exc)[:100]}"
 
