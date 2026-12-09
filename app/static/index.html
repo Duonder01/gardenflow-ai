@@ -680,7 +680,7 @@
             <h3>Company Settings, Workday Hours &amp; Break Buffer</h3>
             <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:0.84rem;">
               <label>Industry:
-                <select id="cfg-industry" style="padding:6px 8px;border:1px solid var(--border);border-radius:7px;">
+                <select id="cfg-industry" onchange="saveScheduleSettings()" style="padding:6px 8px;border:1px solid var(--border);border-radius:7px;">
                   <option value="landscaping">Landscaping &amp; Lawn Care</option>
                   <option value="cleaning">Cleaning &amp; Janitorial</option>
                   <option value="pool">Pool &amp; Spa Service</option>
