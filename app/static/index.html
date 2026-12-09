@@ -746,17 +746,13 @@
         <label id="j-zone-custom-wrap" style="display:none;">New Area Name <input id="j-zone-custom" placeholder="e.g. Northside" /></label>
         <label>Job Type
           <select id="j-type" onchange="toggleCustomJobType()">
-            <option value="mowing">Mowing</option>
-            <option value="hedging">Hedging</option>
-            <option value="tree_work">Tree Work</option>
-            <option value="planting">Planting</option>
-            <option value="pruning">Pruning</option>
-            <option value="weeding">Weeding</option>
-            <option value="cleanup">Cleanup</option>
+            <option value="service_call">Service Call</option>
+            <option value="maintenance">Maintenance</option>
+            <option value="installation">Installation</option>
             <option value="other">Other (type your own)...</option>
           </select>
         </label>
-        <label id="j-type-custom-wrap" class="full" style="display:none;">Custom Job Type <input id="j-type-custom" placeholder="e.g. Sod installation, Leaf removal..." /></label>
+        <label id="j-type-custom-wrap" class="full" style="display:none;">Custom Job Type <input id="j-type-custom" placeholder="Enter custom job type..." /></label>
         <label>Duration (min) <input id="j-dur" type="number" value="60" min="15" step="15" /></label>
         <label>Workers Needed <input id="j-workers" type="number" value="3" min="1" max="6" /></label>
         <label>Repeat
@@ -985,7 +981,7 @@
     async function api(url, opts = {}) {
       _setBusy(1);
       try {
-        const res = await fetch(url, { headers: { "Content-Type": "application/json" }, ...opts });
+        const res = await fetch(url, { cache: "no-store", headers: { "Content-Type": "application/json" }, ...opts });
         if (res.status === 401 && !url.startsWith("/api/auth/")) {
           location.reload();
           return;
@@ -1234,18 +1230,31 @@
     }
 
     async function saveScheduleSettings() {
-      const res = await api("/api/settings", {
-        method: "POST",
-        body: JSON.stringify({
-          work_start: parseInt(document.getElementById("cfg-start").value, 10),
-          work_end: parseInt(document.getElementById("cfg-end").value, 10),
-          break_buffer: parseInt(document.getElementById("cfg-break").value, 10) || 0,
-          industry: document.getElementById("cfg-industry").value,
-          target_date: currentDate(),
-        }),
-      });
-      showAIResponse(res.summary);
-      await loadBoard();
+      const selectedIndustry = document.getElementById("cfg-industry").value;
+      if (boardData && boardData.all_industries && boardData.all_industries[selectedIndustry]) {
+        boardData.industry = selectedIndustry;
+        boardData.industry_profile = boardData.all_industries[selectedIndustry];
+        const skInp = document.getElementById("new-worker-skills");
+        if (skInp && boardData.industry_profile.default_skills) {
+          skInp.value = boardData.industry_profile.default_skills;
+        }
+      }
+      try {
+        const res = await api("/api/settings", {
+          method: "POST",
+          body: JSON.stringify({
+            work_start: parseInt(document.getElementById("cfg-start").value, 10) || 480,
+            work_end: parseInt(document.getElementById("cfg-end").value, 10) || 1020,
+            break_buffer: parseInt(document.getElementById("cfg-break").value, 10) || 0,
+            industry: selectedIndustry,
+            target_date: currentDate(),
+          }),
+        });
+        showAIResponse(res.summary);
+        await loadBoard();
+      } catch (err) {
+        alert("Could not save settings: " + err.message);
+      }
     }
 
     async function resetDemo() {
@@ -1267,7 +1276,11 @@
 
     // --- Modals: Add/Edit Job, Plan Day, Bulk/Jobber, Feedback ---
     function openAddJob() {
-      const prof = (boardData && boardData.industry_profile) ? boardData.industry_profile : null;
+      const cfgEl = document.getElementById("cfg-industry");
+      const activeInd = (cfgEl && cfgEl.value) ? cfgEl.value : (boardData ? boardData.industry : "landscaping");
+      const prof = (boardData && boardData.all_industries && boardData.all_industries[activeInd])
+        ? boardData.all_industries[activeInd]
+        : ((boardData && boardData.industry_profile) ? boardData.industry_profile : null);
       if (prof) {
         document.getElementById("job-templates-row").innerHTML = (prof.templates || []).map(t =>
           `<button class="small" onclick='applyTemplate(${JSON.stringify(t.type)}, ${t.dur}, ${t.workers}, ${JSON.stringify(t.vehicle)}, ${JSON.stringify(t.equip)})'>${t.label}</button>`
@@ -1283,6 +1296,8 @@
           document.getElementById("j-workers").value = t0.workers;
           document.getElementById("j-vehicle").value = t0.vehicle;
         }
+        const customPlaceholder = (prof.job_types || []).map(jt => jt.label).slice(0, 2).join(", ");
+        document.getElementById("j-type-custom").placeholder = customPlaceholder ? `e.g. ${customPlaceholder}...` : "Enter custom job type...";
         toggleCustomJobType();
       }
       const zSel = document.getElementById("j-zone");
