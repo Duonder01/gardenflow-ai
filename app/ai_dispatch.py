@@ -469,26 +469,40 @@ async def _llm_parse(text: str, ctx: dict) -> tuple[list[dict] | None, str | Non
     try:
         async with httpx.AsyncClient(timeout=25.0) as client:
             if custom_url:
-                try:
-                    c_base = custom_url[:-3] if custom_url.endswith("/v1") else custom_url
-                    c_headers = {"Authorization": f"Bearer {custom_key}"} if custom_key else {}
-                    c_payload = {
-                        "model": custom_model,
-                        "messages": [
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": text},
-                        ],
-                        "temperature": 0.1,
-                    }
-                    c_resp = await client.post(f"{c_base}/v1/chat/completions", headers=c_headers, json=c_payload, timeout=45.0)
-                    c_resp.raise_for_status()
-                    c_raw = c_resp.json()["choices"][0]["message"]["content"].strip()
-                    c_unwrapped = _unwrap(_extract_json(c_raw))
-                    if c_unwrapped is not None:
-                        return c_unwrapped, None
-                    last_err = "Custom AI returned unexpected JSON shape"
-                except Exception as exc:
-                    last_err = f"Custom AI error: {str(exc)[:100]}"
+                c_base = custom_url[:-3] if custom_url.endswith("/v1") else custom_url
+                c_headers = {"Authorization": f"Bearer {custom_key}"} if custom_key else {}
+                if "openrouter.ai" in c_base.lower():
+                    c_headers["HTTP-Referer"] = "https://fieldflow.app"
+                    c_headers["X-Title"] = "FieldFlow"
+                c_models = [custom_model]
+                if "openrouter.ai" in c_base.lower() and custom_model != "openrouter/free":
+                    c_models.append("openrouter/free")
+                for cm in c_models:
+                    try:
+                        c_payload = {
+                            "model": cm,
+                            "messages": [
+                                {"role": "system", "content": system_prompt},
+                                {"role": "user", "content": text},
+                            ],
+                            "temperature": 0.1,
+                        }
+                        c_resp = await client.post(f"{c_base}/v1/chat/completions", headers=c_headers, json=c_payload, timeout=45.0)
+                        if c_resp.status_code >= 400:
+                            err_detail = ""
+                            try:
+                                err_detail = c_resp.json().get("error", {}).get("message", "")[:120]
+                            except Exception:
+                                err_detail = c_resp.text[:120]
+                            last_err = f"Custom AI ({cm}) HTTP {c_resp.status_code}: {err_detail}"
+                            continue
+                        c_raw = c_resp.json()["choices"][0]["message"]["content"].strip()
+                        c_unwrapped = _unwrap(_extract_json(c_raw))
+                        if c_unwrapped is not None:
+                            return c_unwrapped, None
+                        last_err = f"Custom AI ({cm}) returned unexpected JSON shape"
+                    except Exception as exc:
+                        last_err = f"Custom AI ({cm}) error: {str(exc)[:100]}"
 
             if gemini_key:
                 for model_name in ("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"):
