@@ -514,7 +514,7 @@
         <span id="working-pill" style="display:none;background:rgba(255,255,255,0.15);padding:4px 10px;border-radius:999px;font-size:0.76rem;font-weight:600;">Working...</span>
         <button id="undo-btn" class="secondary-light" onclick="undoLast()" disabled>Undo</button>
         <button class="secondary-light" onclick="openRoutesModal()">Routes &amp; Loadout</button>
-        <button class="secondary-light" onclick="rainOutDay()">Rain-Out</button>
+        <button class="secondary-light" onclick="rainOutDay()">Postpone Day</button>
         <button class="secondary-light" onclick="openBulkModal()">Import / Bulk</button>
         <button class="secondary-light" onclick="openPlanDayModal()">Plan Day</button>
         <button class="primary" onclick="openAddJob()">+ New Job</button>
@@ -594,7 +594,7 @@
         <div id="tab-schedule">
           <div class="ai-bar">
             <div class="ai-input-row">
-              <input id="ai-input" type="text" placeholder="Tell the AI what changed (e.g. 'Carlos is sick', 'Team 1 is 45m late', 'Truck 2 tailgate broke')..." onkeydown="if(event.key==='Enter') sendAI()" />
+              <input id="ai-input" type="text" placeholder="Tell the AI what changed (e.g. 'Sam is sick', 'Team 1 is 45m late', 'Van 1 broke down')..." onkeydown="if(event.key==='Enter') sendAI()" />
               <button id="ai-submit-btn" class="primary" onclick="sendAI()">Update Schedule</button>
               <button id="opt-btn" onclick="rebalanceAll()">Optimize</button>
               <button onclick="clearTodayJobs()">Clear Day</button>
@@ -740,7 +740,7 @@
         <label class="full">Saved Client
           <select id="j-saved-client" onchange="fillFromSavedClient(this.value)"><option value="">-- New Client --</option></select>
         </label>
-        <label class="full">Client Name <input id="j-client" placeholder="e.g. Oakwood HOA" /></label>
+        <label class="full">Client Name <input id="j-client" placeholder="e.g. Maple Plaza or John Smith" /></label>
         <label class="full">Street Address <input id="j-address" placeholder="e.g. 55 River Rd" /></label>
         <label>Area / Zone <select id="j-zone" onchange="toggleCustomZone()"></select></label>
         <label id="j-zone-custom-wrap" style="display:none;">New Area Name <input id="j-zone-custom" placeholder="e.g. Northside" /></label>
@@ -795,9 +795,6 @@
         <label>Required Equipment
           <select id="j-equip">
             <option value="">Standard</option>
-            <option value="mower_trailer">Mower Trailer</option>
-            <option value="chipper">Chipper</option>
-            <option value="pruners">Pruners</option>
           </select>
         </label>
         <label>Time Window
@@ -881,7 +878,7 @@
       <div style="margin-bottom:8px;">
         <input id="bulk-file-input" type="file" accept=".csv,.txt" multiple onchange="loadBulkFile(this)" style="font-size:0.82rem;" />
       </div>
-      <textarea id="bulk-text" rows="5" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:8px;font-family:ui-monospace,monospace;font-size:0.8rem;" placeholder="Oakwood HOA | 142 Oakwood Ave | Thornhill | mowing | 90 | truck | Gate #4412"></textarea>
+      <textarea id="bulk-text" rows="5" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:8px;font-family:ui-monospace,monospace;font-size:0.8rem;" placeholder="Client Name | 142 Main St | Northside | service_call | 60 | van | Gate #4412"></textarea>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
         <button onclick="document.getElementById('bulk-modal').style.display='none'">Cancel</button>
         <button class="primary" onclick="submitBulkJobs()">Import &amp; Schedule</button>
@@ -1114,7 +1111,8 @@
     }
 
     async function editWorkerSkills(workerId, currentSkills) {
-      const val = prompt("Edit worker skills (comma-separated):", currentSkills || "mowing,hedging");
+      const defSkills = (boardData && boardData.industry_profile && boardData.industry_profile.default_skills) ? boardData.industry_profile.default_skills : "general";
+      const val = prompt("Edit worker skills (comma-separated):", currentSkills || defSkills);
       if (val === null) return;
       await api(`/api/workers/${workerId}/status`, {
         method: "POST",
@@ -1229,6 +1227,11 @@
       document.getElementById("routes-modal").style.display = "flex";
     }
 
+    function defaultIndustryJobType() {
+      const prof = boardData && boardData.industry_profile;
+      return (prof && prof.job_types && prof.job_types[0]) ? prof.job_types[0].value : "service_call";
+    }
+
     async function saveScheduleSettings() {
       const selectedIndustry = document.getElementById("cfg-industry").value;
       if (boardData && boardData.all_industries && boardData.all_industries[selectedIndustry]) {
@@ -1237,6 +1240,12 @@
         const skInp = document.getElementById("new-worker-skills");
         if (skInp && boardData.industry_profile.default_skills) {
           skInp.value = boardData.industry_profile.default_skills;
+        }
+        if (boardData.industry_profile.ai_examples) {
+          document.getElementById("ai-examples").innerHTML = `<span>Examples:</span>` +
+            boardData.industry_profile.ai_examples.map(ex =>
+              `<button class="chip" onclick='usePrompt(${JSON.stringify(ex.prompt)})'>${ex.label}</button>`
+            ).join("");
         }
       }
       try {
@@ -1340,7 +1349,7 @@
       document.getElementById("j-workers").value = c.default_workers || 3;
       document.getElementById("j-vehicle").value = c.default_vehicle_type || "any";
       document.getElementById("j-notes").value = c.notes || "";
-      const jt = c.default_job_type || "mowing";
+      const jt = c.default_job_type || defaultIndustryJobType();
       const opts = [...document.getElementById("j-type").options].map(o => o.value);
       if (opts.includes(jt)) { document.getElementById("j-type").value = jt; }
       else { document.getElementById("j-type").value = "other"; document.getElementById("j-type-custom").value = jt; }
@@ -1395,7 +1404,7 @@
       const zSel = document.getElementById("ej-zone");
       const zones = (boardData && boardData.zones) ? boardData.zones : ["Main Area"];
       zSel.innerHTML = zones.map(z => `<option value="${z}" ${j.zone === z ? "selected" : ""}>${z}</option>`).join("");
-      document.getElementById("ej-type").value = j.job_type || "mowing";
+      document.getElementById("ej-type").value = j.job_type || defaultIndustryJobType();
       document.getElementById("ej-dur").value = j.duration_minutes || 60;
       document.getElementById("ej-workers").value = j.required_workers || 3;
       document.getElementById("ej-building").value = j.building_type || "";
@@ -1410,7 +1419,7 @@
       await updateJob(id, {
         address: document.getElementById("ej-address").value.trim(),
         zone: document.getElementById("ej-zone").value,
-        job_type: document.getElementById("ej-type").value.trim() || "mowing",
+        job_type: document.getElementById("ej-type").value.trim() || defaultIndustryJobType(),
         duration_minutes: parseInt(document.getElementById("ej-dur").value, 10) || 60,
         required_workers: parseInt(document.getElementById("ej-workers").value, 10) || 3,
         building_type: document.getElementById("ej-building").value.trim(),
@@ -1452,7 +1461,7 @@
             <span><strong>${c.name}</strong> <span style="font-size:0.78rem;color:var(--muted);">• ${c.zone} • ${c.address}</span></span>
           </label>
           <div style="display:flex;align-items:center;gap:6px;">
-            <span class="badge">${c.default_job_type || "mowing"} (${c.default_duration || 60}m)</span>
+            <span class="badge">${c.default_job_type || defaultIndustryJobType()} (${c.default_duration || 60}m)</span>
             <button class="small danger" title="Delete client" onclick='deleteSavedClient(${c.id}, ${JSON.stringify(c.name)})'>×</button>
           </div>
         </div>
@@ -1856,13 +1865,16 @@
       `;
       document.getElementById("setup-vehicles").appendChild(row);
     }
-    function addSetupWorker(name = "", skills = "mowing,hedging", canDrive = false) {
+    function addSetupWorker(name = "", skills = "", canDrive = false) {
+      const ind = document.getElementById("setup-industry") ? document.getElementById("setup-industry").value : "landscaping";
+      const prof = (boardData && boardData.all_industries && boardData.all_industries[ind]) ? boardData.all_industries[ind] : null;
+      const finalSkills = skills || (prof && prof.default_skills) || "service_call,maintenance";
       const row = document.createElement("div");
       row.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center;";
       row.innerHTML = `
         <input class="sw-name" placeholder="Worker full name" value="${name}" style="flex:1;min-width:160px;padding:7px;border:1px solid var(--border-strong);border-radius:7px;" />
         <label style="font-size:0.82rem;display:flex;align-items:center;gap:4px;"><input class="sw-drive" type="checkbox" ${canDrive ? "checked" : ""} /> Driver</label>
-        <input class="sw-skills" placeholder="Skills (mowing,hedging,tree_work)" value="${skills}" style="flex:1;min-width:160px;padding:7px;border:1px solid var(--border-strong);border-radius:7px;" />
+        <input class="sw-skills" placeholder="Skills (comma-separated)" value="${finalSkills}" style="flex:1;min-width:160px;padding:7px;border:1px solid var(--border-strong);border-radius:7px;" />
         <button class="small danger" onclick="this.parentElement.remove()">×</button>
       `;
       document.getElementById("setup-workers").appendChild(row);
@@ -1879,15 +1891,16 @@
           equipment: "",
         };
       });
+      const industry = document.getElementById("setup-industry").value;
+      const defSkill = (boardData && boardData.all_industries && boardData.all_industries[industry] && boardData.all_industries[industry].default_skills) || "general";
       const workers = [...document.querySelectorAll("#setup-workers > div")]
         .filter(r => r.querySelector(".sw-name").value.trim() !== "")
         .map(r => ({
           name: r.querySelector(".sw-name").value.trim(),
           team_index: null,
           can_drive: r.querySelector(".sw-drive").checked,
-          skills: r.querySelector(".sw-skills").value.trim() || "mowing",
+          skills: r.querySelector(".sw-skills").value.trim() || defSkill,
         }));
-      const industry = document.getElementById("setup-industry").value;
       await api("/api/setup", { method: "POST", body: JSON.stringify({ industry, zones: setupZones, vehicles, teams: [], workers }) });
       await loadBoard();
     }
@@ -1942,7 +1955,7 @@
           name,
           team_id: parseInt(document.getElementById("new-worker-team").value, 10) || null,
           can_drive: document.getElementById("new-worker-driver").checked,
-          skills: document.getElementById("new-worker-skills").value.trim() || "mowing",
+          skills: document.getElementById("new-worker-skills").value.trim() || (boardData && boardData.industry_profile && boardData.industry_profile.default_skills) || "general",
         }),
       });
       document.getElementById("new-worker-name").value = "";
