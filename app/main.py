@@ -14,7 +14,7 @@ from typing import Optional
 
 from dotenv import load_dotenv
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -298,12 +298,14 @@ class CreateWorkerIn(BaseModel):
 
 @app.get("/")
 def serve_ui():
-    return FileResponse(str(STATIC_DIR / "index.html"))
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    html = html.replace("</head>", f'<script>window.__GF_BUILD__ = "{_BUILD_ID}";</script></head>', 1)
+    return HTMLResponse(content=html, headers={"Cache-Control": "no-store, must-revalidate"})
 
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "build": _BUILD_ID}
+    return JSONResponse(content={"status": "ok", "build": _BUILD_ID}, headers={"Cache-Control": "no-store, must-revalidate"})
 
 
 @app.get("/api/auth/config")

@@ -2058,10 +2058,10 @@
       await loadBoard();
     }
 
-    let _initialBuild = null;
+    let _initialBuild = window.__GF_BUILD__ || null;
     async function checkForAppUpdate() {
       try {
-        const res = await fetch("/api/health");
+        const res = await fetch("/api/health", { cache: "no-store" });
         if (!res.ok) return;
         const data = await res.json();
         if (!_initialBuild) _initialBuild = data.build;
@@ -2183,8 +2183,11 @@
 
     initApp();
     checkForAppUpdate();
-    setInterval(checkForAppUpdate, 60000);
+    setInterval(checkForAppUpdate, 30000);
     window.addEventListener("focus", checkForAppUpdate);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") checkForAppUpdate();
+    });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         document.querySelectorAll(".modal-backdrop").forEach(m => { m.style.display = "none"; });
