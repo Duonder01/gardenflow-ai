@@ -29,7 +29,7 @@ from app.scheduler import (
 from app.models import AppSetting, Client, CompanyAccount, EventLog
 
 
-def _build_context(db: Session, target_date: str | None = None, company_id: int | None = None) -> dict:
+def _build_context(db: Session, target_date: str | None = None, company_id: int | None = None, prompt_text: str = "") -> dict:
     d = target_date or date.today().isoformat()
     try:
         tom = (date.fromisoformat(d) + timedelta(days=1)).isoformat()
@@ -40,6 +40,13 @@ def _build_context(db: Session, target_date: str | None = None, company_id: int 
     avails = _sc(db.query(WorkerAvailability), WorkerAvailability, company_id).filter(WorkerAvailability.date == d).all()
     tom_avails = _sc(db.query(WorkerAvailability), WorkerAvailability, company_id).filter(WorkerAvailability.date == tom).all()
     acc = db.query(CompanyAccount).filter(CompanyAccount.id == company_id).first() if company_id else None
+
+    p_low = (prompt_text or "").lower()
+    all_clients = _sc(db.query(Client), Client, company_id).order_by(Client.name.asc()).limit(100).all()
+    matched_clients = [c for c in all_clients if c.name and c.name.lower() in p_low]
+    if not matched_clients and any(k in p_low for k in ("add", "new", "schedule", "client", "book")):
+        matched_clients = all_clients[:10]
+
     return {
         "industry": acc.industry if acc else "landscaping",
         "target_date": d,
@@ -57,7 +64,7 @@ def _build_context(db: Session, target_date: str | None = None, company_id: int 
                 "default_duration": c.default_duration,
                 "notes": c.notes,
             }
-            for c in _sc(db.query(Client), Client, company_id).order_by(Client.name.asc()).limit(100).all()
+            for c in matched_clients
         ],
         "workers": [
             {"id": w.id, "name": w.name, "status": w.status, "team_id": w.team_id, "can_drive": w.can_drive, "skills": w.skills}
@@ -441,7 +448,7 @@ async def _llm_parse(text: str, ctx: dict) -> tuple[list[dict] | None, str | Non
         '- {"action": "undo"}\n'
         '- {"action": "rebalance"}\n'
         '- {"action": "note", "message": "<clear explanation of what you changed and why, or answer to a question>"}\n'
-        f"Current state: {json.dumps(ctx)}\n"
+        f"Current state: {json.dumps(ctx, separators=(',', ':'))}\n"
         "Respond ONLY with a valid JSON array of action objects."
     )
 
@@ -486,6 +493,7 @@ async def _llm_parse(text: str, ctx: dict) -> tuple[list[dict] | None, str | Non
                                 {"role": "user", "content": text},
                             ],
                             "temperature": 0.1,
+                            "max_tokens": 512,
                         }
                         c_resp = await client.post(f"{c_base}/v1/chat/completions", headers=c_headers, json=c_payload, timeout=45.0)
                         if c_resp.status_code >= 400:
@@ -562,7 +570,12 @@ async def _llm_parse(text: str, ctx: dict) -> tuple[list[dict] | None, str | Non
 
 async def process_dispatch_command(db: Session, text: str, target_date: str, company_id: int | None = None) -> dict:
     """Parse a natural-language dispatch command and execute the corresponding schedule updates."""
-    ctx = _build_context(db, target_date, company_id=company_id)
+    t_low = text.strip().lower()
+    if t_low in ("undo", "rebalance", "optimize"):
+        act = "undo" if t_low == "undo" else "rebalance"
+        return await execute_parsed_actions(db, [{"action": act}], target_date, mode="fast", company_id=company_id)
+
+    ctx = _build_context(db, target_date, company_id=company_id, prompt_text=text)
     parsed, llm_err = await _llm_parse(text, ctx)
     mode = "llm"
     clarification = None
