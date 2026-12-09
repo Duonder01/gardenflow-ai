@@ -107,10 +107,7 @@ def test_ai_fallback_parser_handles_sick_and_delay(db):
     assert bravo.delay_minutes == 45
 
 
-def test_server_side_auth_enforced_when_password_set(tmp_path, monkeypatch):
-    monkeypatch.setenv("APP_PASSWORD", "dad123")
-    monkeypatch.setenv("RESET_CODE", "recover-999")
-    monkeypatch.delenv("APP_EMAIL", raising=False)
+def test_server_side_auth_enforced_when_password_set(tmp_path):
     from app.database import get_db
     from app.main import app
 
@@ -130,26 +127,23 @@ def test_server_side_auth_enforced_when_password_set(tmp_path, monkeypatch):
     try:
         client = TestClient(app)
         assert client.get("/api/board").status_code == 401
-        assert client.post("/api/auth/verify", json={"email": "", "password": "dad123"}).status_code == 400
-        assert client.post("/api/auth/verify", json={"email": "dad@gardenflow.com", "password": "wrong"}).status_code == 401
 
-        # First valid login locks the account to dad@gardenflow.com
-        assert client.post("/api/auth/verify", json={"email": "dad@gardenflow.com", "password": "dad123"}).status_code == 200
+        reg = client.post("/api/auth/register", json={"company_name": "Greenleaf", "email": "owner@greenleaf.com", "password": "pass123"})
+        assert reg.status_code == 200
         assert client.get("/api/board").status_code == 200
 
-        # Logging out and trying a DIFFERENT email with the same password must give specific email error
         client.post("/api/auth/logout")
-        r_wrong_email = client.post("/api/auth/verify", json={"email": "other@gardenflow.com", "password": "dad123"})
+        assert client.get("/api/board").status_code == 401
+
+        r_wrong_email = client.post("/api/auth/login", json={"email": "other@company.com", "password": "pass123"})
         assert r_wrong_email.status_code == 401
         assert "associated" in r_wrong_email.json()["detail"].lower()
 
-        r_wrong_pw = client.post("/api/auth/verify", json={"email": "dad@gardenflow.com", "password": "wrong"})
+        r_wrong_pw = client.post("/api/auth/login", json={"email": "owner@greenleaf.com", "password": "wrong"})
         assert r_wrong_pw.status_code == 401
         assert "wrong password" in r_wrong_pw.json()["detail"].lower()
 
-        # Recovery reset unlocks it for a new email
-        assert client.post("/api/auth/reset-email", json={"recovery_code": "recover-999"}).status_code == 200
-        assert client.post("/api/auth/verify", json={"email": "other@gardenflow.com", "password": "dad123"}).status_code == 200
+        assert client.post("/api/auth/login", json={"email": "owner@greenleaf.com", "password": "pass123"}).status_code == 200
     finally:
         app.dependency_overrides.clear()
 
@@ -255,6 +249,7 @@ def test_first_time_setup_wizard_api(tmp_path, monkeypatch):
     app.dependency_overrides[get_db] = override_get_db
     try:
         client = TestClient(app)
+        client.post("/api/auth/register", json={"company_name": "TestCo", "email": "a@testco.com", "password": "pw123"})
         r = client.get("/api/board")
         assert r.status_code == 200
         assert r.json()["needs_setup"] is True
@@ -262,7 +257,7 @@ def test_first_time_setup_wizard_api(tmp_path, monkeypatch):
         setup_res = client.post(
             "/api/setup",
             json={
-                "vehicles": [{"name": "Dad's Truck 1", "vehicle_type": "truck", "capacity": 5, "equipment": "mower_trailer"}],
+                "vehicles": [{"name": "Truck 1", "vehicle_type": "truck", "capacity": 5, "equipment": ""}],
                 "teams": [{"name": "Crew A", "home_zone": "Central", "vehicle_index": 0}],
                 "workers": [{"name": "John Doe", "skills": "mowing", "can_drive": True, "team_index": 0}],
             },
@@ -450,11 +445,13 @@ def test_bulk_csv_import_and_saved_clients(tmp_path):
 
     app.dependency_overrides[get_db] = override_get_db
     try:
+        client = TestClient(app)
+        reg = client.post("/api/auth/register", json={"company_name": "BulkCo", "email": "b@bulk.com", "password": "pw123"})
+        cid_co = reg.json()["company_id"]
         s = TestSession()
-        seed_demo_data(s, target_date="2026-12-07")
+        seed_demo_data(s, target_date="2026-12-07", company_id=cid_co)
         s.close()
 
-        client = TestClient(app)
         res = client.post(
             "/api/jobs/bulk",
             json={
@@ -496,11 +493,13 @@ def test_jobber_csv_import_clients_and_jobs(tmp_path):
 
     app.dependency_overrides[get_db] = override_get_db
     try:
+        client = TestClient(app)
+        reg = client.post("/api/auth/register", json={"company_name": "JobberCo", "email": "j@jobber.com", "password": "pw123"})
+        cid_co = reg.json()["company_id"]
         s = TestSession()
-        seed_demo_data(s, target_date=date.today().isoformat())
+        seed_demo_data(s, target_date=date.today().isoformat(), company_id=cid_co)
         s.close()
 
-        client = TestClient(app)
         clients_csv = (
             "First Name,Last Name,Service Street 1,Service City,Notes\n"
             "Elena,Moreau,77 Maple Ave,Thornhill,Gate code #8821\n"
@@ -581,11 +580,13 @@ def test_delete_endpoints_for_team_worker_vehicle_client(tmp_path):
 
     app.dependency_overrides[get_db] = override_get_db
     try:
+        client = TestClient(app)
+        reg = client.post("/api/auth/register", json={"company_name": "DelCo", "email": "d@del.com", "password": "pw123"})
+        cid_co = reg.json()["company_id"]
         s = TestSession()
-        seed_demo_data(s, target_date="2026-12-07")
+        seed_demo_data(s, target_date="2026-12-07", company_id=cid_co)
         s.close()
 
-        client = TestClient(app)
         board = client.get("/api/board?target_date=2026-12-07").json()
         team_id = board["teams"][0]["id"]
         worker_id = board["teams"][0]["workers"][0]["id"]
@@ -616,11 +617,13 @@ def test_team_toggle_edit_job_worker_and_clear_day(tmp_path):
 
     app.dependency_overrides[get_db] = override_get_db
     try:
+        client = TestClient(app)
+        reg = client.post("/api/auth/register", json={"company_name": "DelCo", "email": "d@del.com", "password": "pw123"})
+        cid_co = reg.json()["company_id"]
         s = TestSession()
-        seed_demo_data(s, target_date="2026-12-07")
+        seed_demo_data(s, target_date="2026-12-07", company_id=cid_co)
         s.close()
 
-        client = TestClient(app)
         board = client.get("/api/board?target_date=2026-12-07").json()
         tid = board["teams"][0]["id"]
         wid = board["teams"][0]["workers"][0]["id"]
@@ -645,11 +648,48 @@ def test_team_toggle_edit_job_worker_and_clear_day(tmp_path):
         assert len(b2["teams"]) == 4
 
         # Feedback loop test
-        fb = client.post("/api/feedback", json={"category": "bug", "author": "Dad", "message": "Button too small on mobile"})
+        fb = client.post("/api/feedback", json={"category": "bug", "author": "Manager", "message": "Button too small on mobile"})
         assert fb.status_code == 200
         fb_list = client.get("/api/feedback").json()["items"]
         assert len(fb_list) == 1
         assert fb_list[0]["message"] == "Button too small on mobile"
         assert client.post(f"/api/feedback/{fb_list[0]['id']}/resolve").status_code == 200
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_multi_tenant_isolation_between_companies(tmp_path):
+    from app.database import get_db
+    from app.main import app
+
+    db_file = tmp_path / "mt.db"
+    eng = create_engine(f"sqlite:///{db_file}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=eng)
+    TestSession = sessionmaker(bind=eng)
+
+    def override_get_db():
+        s = TestSession()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        c1 = TestClient(app)
+        c1.post("/api/auth/register", json={"company_name": "Alpha Lawn", "email": "a@alpha.com", "password": "pw123"})
+        c1.post("/api/setup", json={
+            "zones": ["Thornhill"],
+            "vehicles": [{"name": "Alpha Truck", "vehicle_type": "truck", "capacity": 5}],
+            "workers": [{"name": "Alice Driver", "can_drive": True, "skills": "mowing"}],
+        })
+
+        c2 = TestClient(app)
+        c2.post("/api/auth/register", json={"company_name": "Beta Gardens", "email": "b@beta.com", "password": "pw123"})
+        b2 = c2.get("/api/board").json()
+        assert b2["company_name"] == "Beta Gardens"
+        assert b2["needs_setup"] is True
+        assert len(b2["teams"]) == 0
+        assert len(b2["vehicles"]) == 0
     finally:
         app.dependency_overrides.clear()

@@ -3,44 +3,48 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>GardenFlow — AI Crew & Dispatch Scheduler</title>
+  <title>FieldFlow — Crew &amp; Dispatch Platform</title>
   <style>
     :root {
-      --bg: #f5f7f5;
+      --bg: #f8fafc;
       --surface: #ffffff;
-      --border: #e2e8e2;
-      --text: #1a281a;
-      --muted: #647464;
-      --green: #1f7a3f;
-      --green-dark: #14532d;
-      --green-soft: #eaf5ee;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #15803d;
+      --accent-hover: #166534;
+      --accent-soft: #f0fdf4;
       --amber: #b45309;
-      --amber-soft: #fef3c7;
+      --amber-soft: #fffbeb;
       --red: #b91c1c;
-      --red-soft: #fee2e2;
+      --red-soft: #fef2f2;
       --blue: #1d4ed8;
       --blue-soft: #eff6ff;
-      --radius: 12px;
+      --radius: 10px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
       color: var(--text);
       line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
     }
 
-    /* Header */
+    /* Top Header */
     header {
-      background: var(--green-dark);
-      color: #fff;
+      background: #0f172a;
+      color: #f8fafc;
       padding: 12px 24px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
+      border-bottom: 1px solid #1e293b;
     }
     .brand {
       display: flex;
@@ -48,23 +52,46 @@
       gap: 12px;
       flex-wrap: wrap;
     }
+    .brand-logo {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: var(--accent);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 0.9rem;
+      color: #fff;
+      letter-spacing: -0.02em;
+    }
     .brand h1 {
       margin: 0;
-      font-size: 1.15rem;
+      font-size: 1.05rem;
       font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .company-pill {
+      font-size: 0.76rem;
+      font-weight: 600;
+      background: rgba(255,255,255,0.1);
+      color: #e2e8f0;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid rgba(255,255,255,0.12);
     }
     header input[type="date"] {
-      background: rgba(255,255,255,0.14);
-      color: #fff;
-      border: 1px solid rgba(255,255,255,0.28);
-      border-radius: 8px;
+      background: #1e293b;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      border-radius: 7px;
       padding: 5px 10px;
-      font-size: 0.85rem;
+      font-size: 0.82rem;
       font-family: inherit;
     }
     .header-actions {
       display: flex;
-      gap: 8px;
+      gap: 7px;
       flex-wrap: wrap;
       align-items: center;
     }
@@ -74,33 +101,34 @@
       border: 1px solid var(--border);
       background: var(--surface);
       color: var(--text);
-      padding: 7px 13px;
-      border-radius: 8px;
-      font-size: 0.85rem;
+      padding: 7px 12px;
+      border-radius: 7px;
+      font-size: 0.82rem;
       font-weight: 600;
-      transition: 0.15s ease;
+      font-family: inherit;
+      transition: background 0.15s ease, border-color 0.15s ease;
     }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
-    button:hover:not(:disabled) { filter: brightness(0.96); }
+    button:hover:not(:disabled) { background: #f1f5f9; }
     button.primary {
-      background: var(--green);
+      background: var(--accent);
       color: #fff;
-      border-color: var(--green);
+      border-color: var(--accent);
     }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
     button.secondary-light {
-      background: rgba(255,255,255,0.12);
-      color: #fff;
-      border-color: rgba(255,255,255,0.25);
+      background: #1e293b;
+      color: #e2e8f0;
+      border-color: #334155;
     }
+    button.secondary-light:hover:not(:disabled) { background: #334155; }
     button.danger {
       background: var(--red-soft);
       color: var(--red);
       border-color: #fecaca;
     }
-    button.small {
-      padding: 4px 9px;
-      font-size: 0.76rem;
-    }
+    button.danger:hover:not(:disabled) { background: #fee2e2; }
+    button.small { padding: 4px 9px; font-size: 0.75rem; }
 
     /* Tabs */
     .tabs-bar {
@@ -108,67 +136,104 @@
       border-bottom: 1px solid var(--border);
       padding: 0 24px;
       display: flex;
-      gap: 6px;
+      gap: 8px;
       overflow-x: auto;
     }
     .tab-btn {
       border: none;
       background: transparent;
-      border-bottom: 3px solid transparent;
+      border-bottom: 2px solid transparent;
       border-radius: 0;
       padding: 12px 14px;
       color: var(--muted);
-      font-size: 0.88rem;
+      font-size: 0.85rem;
       font-weight: 600;
       white-space: nowrap;
     }
+    .tab-btn:hover { background: transparent; color: var(--text); }
     .tab-btn.active {
-      color: var(--green-dark);
-      border-bottom-color: var(--green);
+      color: var(--accent);
+      border-bottom-color: var(--accent);
     }
 
     .container {
-      max-width: 1380px;
+      max-width: 1400px;
       margin: 0 auto;
-      padding: 18px 24px 48px;
+      padding: 20px 24px 48px;
     }
 
-    /* Welcome / Quick Tip */
+    /* Auth Screen */
+    .auth-screen {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: linear-gradient(180deg, #0f172a 0%, #1e293b 42%, #f8fafc 42%, #f8fafc 100%);
+    }
+    .auth-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      width: 100%;
+      max-width: 430px;
+      padding: 28px;
+      box-shadow: 0 20px 40px rgba(15, 23, 42, 0.14);
+    }
+    .auth-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      background: #f1f5f9;
+      padding: 4px;
+      border-radius: 8px;
+      margin-bottom: 18px;
+    }
+    .auth-tab {
+      border: none;
+      background: transparent;
+      padding: 8px;
+      border-radius: 6px;
+      font-size: 0.84rem;
+      color: var(--muted);
+    }
+    .auth-tab.active {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+    }
+
+    /* Tip & AI Bar */
     .welcome-tip {
-      background: var(--green-soft);
-      border: 1px solid #cce6d5;
+      background: var(--accent-soft);
+      border: 1px solid #bbf7d0;
       border-radius: var(--radius);
-      padding: 12px 16px;
+      padding: 11px 16px;
       margin-bottom: 16px;
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 12px;
-      font-size: 0.86rem;
-      color: var(--green-dark);
+      font-size: 0.84rem;
+      color: #14532d;
     }
-
-    /* AI Command Bar */
     .ai-bar {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
       padding: 14px 16px;
       margin-bottom: 16px;
-      box-shadow: 0 1px 4px rgba(0,0,0,0.03);
+      box-shadow: var(--shadow);
     }
-    .ai-input-row {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
+    .ai-input-row { display: flex; gap: 8px; flex-wrap: wrap; }
     .ai-input-row input {
       flex: 1;
       min-width: 240px;
-      padding: 10px 14px;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      font-size: 0.94rem;
+      padding: 9px 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      font-size: 0.9rem;
+      font-family: inherit;
     }
     .quick-chips {
       display: flex;
@@ -177,53 +242,41 @@
       margin-top: 10px;
       align-items: center;
     }
-    .quick-chips span {
-      font-size: 0.78rem;
-      color: var(--muted);
-    }
+    .quick-chips span { font-size: 0.76rem; color: var(--muted); }
     .chip {
-      background: #f2f6f2;
-      color: var(--text);
+      background: #f8fafc;
+      color: var(--muted);
       border: 1px solid var(--border);
       border-radius: 999px;
-      padding: 4px 10px;
-      font-size: 0.76rem;
+      padding: 3px 10px;
+      font-size: 0.75rem;
       font-weight: 500;
     }
     .ai-response {
       margin-top: 10px;
       padding: 10px 12px;
-      border-radius: 8px;
+      border-radius: 7px;
       background: var(--blue-soft);
       color: #1e3a8a;
-      font-size: 0.88rem;
+      font-size: 0.85rem;
       display: none;
     }
 
-    /* Alerts */
-    .warnings-box {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      margin-bottom: 16px;
-    }
+    /* Warnings */
+    .warnings-box { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px; }
     .alert {
       padding: 9px 14px;
       border-radius: 8px;
-      font-size: 0.86rem;
+      font-size: 0.84rem;
       font-weight: 600;
-      display: flex;
-      align-items: center;
-      gap: 8px;
     }
     .alert.critical { background: var(--red-soft); color: var(--red); border: 1px solid #fecaca; }
     .alert.warning { background: var(--amber-soft); color: var(--amber); border: 1px solid #fde68a; }
-    .alert.ok { background: var(--green-soft); color: var(--green-dark); border: 1px solid #bbf7d0; }
 
-    /* Teams Grid (Clean Schedule View) */
+    /* Teams & Jobs */
     .teams-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
       gap: 16px;
     }
     .team-card {
@@ -234,7 +287,7 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
-      box-shadow: 0 1px 4px rgba(0,0,0,0.03);
+      box-shadow: var(--shadow);
     }
     .team-header {
       display: flex;
@@ -244,57 +297,44 @@
       border-bottom: 1px solid var(--border);
       padding-bottom: 10px;
     }
-    .team-title { font-size: 1.05rem; font-weight: 700; margin: 0; }
-    .team-sub { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
+    .team-title { font-size: 0.98rem; font-weight: 700; margin: 0; }
+    .team-sub { font-size: 0.77rem; color: var(--muted); margin-top: 2px; }
     .team-quick-controls {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 6px;
-      font-size: 0.78rem;
+      font-size: 0.77rem;
       color: var(--muted);
     }
-
-    .jobs-list {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
+    .jobs-list { display: flex; flex-direction: column; gap: 8px; }
     .job-card {
       border: 1px solid var(--border);
-      border-left: 4px solid var(--green);
+      border-left: 3px solid var(--accent);
       border-radius: 8px;
       padding: 10px 11px;
-      background: #fcfdfc;
-      font-size: 0.85rem;
+      background: #ffffff;
+      font-size: 0.84rem;
     }
-    .job-card.delayed { border-left-color: var(--amber); background: #fffbeb; }
-    .job-card.completed { border-left-color: #9ca3af; opacity: 0.6; }
-    .job-card.unassigned { border-left-color: var(--red); background: #fef2f2; }
-    .job-top {
-      display: flex;
-      justify-content: space-between;
-      font-weight: 700;
-      gap: 8px;
-    }
-    .job-meta {
-      font-size: 0.78rem;
-      color: var(--muted);
-      margin: 4px 0 6px;
-    }
+    .job-card.delayed { border-left-color: var(--amber); background: var(--amber-soft); }
+    .job-card.completed { border-left-color: #94a3b8; opacity: 0.6; }
+    .job-card.unassigned { border-left-color: var(--red); background: var(--red-soft); }
+    .job-top { display: flex; justify-content: space-between; font-weight: 700; gap: 8px; }
+    .job-meta { font-size: 0.77rem; color: var(--muted); margin: 4px 0 6px; }
     .badge {
       display: inline-block;
       padding: 2px 6px;
       border-radius: 5px;
-      font-size: 0.7rem;
+      font-size: 0.69rem;
       font-weight: 700;
       text-transform: uppercase;
-      background: #eef2ee;
-      color: var(--text);
+      background: #f1f5f9;
+      color: #334155;
       margin-right: 4px;
     }
-    .badge.truck { background: #e0e7ff; color: #3730a3; }
+    .badge.truck, .badge.truck_trailer, .badge.dump_truck { background: #e0e7ff; color: #3730a3; }
     .badge.van { background: #fae8ff; color: #86198f; }
+    .badge.trailer { background: #fef3c7; color: #92400e; }
     .badge.vip { background: #fef3c7; color: #92400e; }
     .badge.win { background: #ecfeff; color: #155e75; }
     .job-actions {
@@ -311,29 +351,27 @@
       border: 1px solid var(--border);
     }
 
-    /* Crews & Fleet Tab */
+    /* Panels */
     .panel {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 16px;
+      padding: 16px 18px;
       margin-bottom: 16px;
+      box-shadow: var(--shadow);
     }
-    .panel h3 { margin: 0 0 12px; font-size: 1rem; }
-    .crew-list {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
+    .panel h3 { margin: 0 0 12px; font-size: 0.96rem; }
+    .crew-list { display: flex; flex-wrap: wrap; gap: 6px; }
     .worker-tag {
-      font-size: 0.8rem;
-      padding: 5px 10px;
+      font-size: 0.78rem;
+      padding: 4px 10px;
       border-radius: 999px;
-      border: 1px solid var(--border);
-      background: var(--green-soft);
-      color: var(--green-dark);
+      border: 1px solid #bbf7d0;
+      background: var(--accent-soft);
+      color: #166534;
       cursor: pointer;
       user-select: none;
+      font-weight: 500;
     }
     .worker-tag.sick {
       background: var(--red-soft);
@@ -346,30 +384,21 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      background: #f8faf8;
+      background: #f8fafc;
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 8px 12px;
-      font-size: 0.84rem;
+      font-size: 0.83rem;
     }
-    .vehicle-pill.broken {
-      background: var(--red-soft);
-      border-color: #fecaca;
-      color: var(--red);
-    }
-    .log-item {
-      font-size: 0.84rem;
-      padding: 8px 0;
-      border-bottom: 1px solid #eef2ee;
-      color: var(--muted);
-    }
+    .vehicle-pill.broken { background: var(--red-soft); border-color: #fecaca; color: var(--red); }
+    .log-item { font-size: 0.82rem; padding: 8px 0; border-bottom: 1px solid #f1f5f9; color: var(--muted); }
     .log-item strong { color: var(--text); }
 
     /* Modals */
     .modal-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(0,0,0,0.45);
+      background: rgba(15, 23, 42, 0.52);
       display: none;
       align-items: center;
       justify-content: center;
@@ -378,42 +407,35 @@
     }
     .modal {
       background: var(--surface);
-      border-radius: var(--radius);
+      border-radius: 12px;
       max-width: 540px;
       width: 100%;
       max-height: 92vh;
       overflow-y: auto;
-      padding: 20px;
-      box-shadow: 0 12px 30px rgba(0,0,0,0.2);
+      padding: 22px;
+      box-shadow: 0 20px 40px rgba(15, 23, 42, 0.2);
     }
-    .modal h3 { margin-top: 0; margin-bottom: 12px; }
-    .templates-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-bottom: 12px;
-    }
-    .form-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 10px;
-    }
+    .modal h3 { margin-top: 0; margin-bottom: 12px; font-size: 1.05rem; }
+    .templates-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .form-grid .full { grid-column: 1 / -1; }
     .form-grid label {
-      font-size: 0.8rem;
+      font-size: 0.79rem;
       font-weight: 600;
+      color: #334155;
       display: flex;
       flex-direction: column;
       gap: 4px;
     }
-    .form-grid input, .form-grid select {
+    .form-grid input, .form-grid select, .form-grid textarea {
       padding: 8px 10px;
-      border: 1px solid var(--border);
+      border: 1px solid var(--border-strong);
       border-radius: 7px;
-      font-size: 0.88rem;
+      font-size: 0.86rem;
+      font-family: inherit;
     }
     .route-box {
-      background: #f8faf8;
+      background: #f8fafc;
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 10px;
@@ -425,242 +447,276 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 0.78rem;
     }
-    @media (max-width: 600px) {
-      .form-grid { grid-template-columns: 1fr; }
+    @keyframes gf-indeterminate {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(300%); }
     }
+    @media (max-width: 600px) { .form-grid { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <h1>🌿 GardenFlow Dispatch</h1>
-      <input id="date-picker" type="date" onchange="loadBoard()" />
+  <!-- AUTH SCREEN (Shown when not logged in) -->
+  <div id="auth-screen" class="auth-screen" style="display:none;">
+    <div class="auth-card">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;">
+        <div class="brand-logo">FF</div>
+        <h2 style="margin:0;font-size:1.25rem;letter-spacing:-0.01em;">FieldFlow</h2>
+      </div>
+      <p style="margin:0 0 18px;font-size:0.86rem;color:var(--muted);">AI Crew Scheduling &amp; Dispatch for Landscaping Teams</p>
+
+      <div class="auth-tabs">
+        <button id="tab-signin" class="auth-tab active" onclick="switchAuthTab('login')">Sign In</button>
+        <button id="tab-signup" class="auth-tab" onclick="switchAuthTab('register')">Create Account</button>
+      </div>
+
+      <div id="login-form" class="form-grid">
+        <label class="full">Email <input id="login-email" type="email" placeholder="you@company.com" onkeydown="if(event.key==='Enter') submitLogin()" /></label>
+        <label class="full">Password <input id="login-pw" type="password" placeholder="••••••••" onkeydown="if(event.key==='Enter') submitLogin()" /></label>
+        <div class="full" style="margin-top:4px;">
+          <button class="primary" style="width:100%;padding:10px;" onclick="submitLogin()">Sign In</button>
+        </div>
+      </div>
+
+      <div id="register-form" class="form-grid" style="display:none;">
+        <label class="full">Company Name <input id="reg-company" placeholder="e.g. Greenleaf Landscaping" /></label>
+        <label class="full">Work Email <input id="reg-email" type="email" placeholder="you@company.com" /></label>
+        <label class="full">Password <input id="reg-pw" type="password" placeholder="At least 4 characters" /></label>
+        <label id="reg-gum-wrap" class="full" style="display:none;">Gumroad License Key <input id="reg-gum" placeholder="XXXXXXXX-XXXXXXXX-..." /></label>
+        <div class="full" style="margin-top:4px;">
+          <button class="primary" style="width:100%;padding:10px;" onclick="submitRegister()">Create Company Account</button>
+        </div>
+      </div>
+
+      <div id="auth-err" style="color:var(--red);font-size:0.82rem;margin-top:10px;min-height:18px;"></div>
     </div>
-    <div class="header-actions">
-      <span id="working-pill" style="display:none;background:rgba(255,255,255,0.2);padding:4px 10px;border-radius:999px;font-size:0.78rem;font-weight:600;">⏳ Working...</span>
-      <button id="undo-btn" class="secondary-light" onclick="undoLast()">↩️ Undo</button>
-      <button class="secondary-light" onclick="openRoutesModal()">📋 Routes &amp; Pack</button>
-      <button class="secondary-light" onclick="rainOutDay()">🌧️ Rain-Out</button>
-      <button class="secondary-light" onclick="openBulkModal()">📥 Bulk / Jobber</button>
-      <button class="secondary-light" onclick="openPlanDayModal()">⚡ Plan Day</button>
-      <button class="primary" onclick="openAddJob()">+ New Job</button>
-      <button class="secondary-light" onclick="openFeedbackModal()">💬 Feedback</button>
-      <button id="logout-btn" class="secondary-light" style="display:none;" onclick="logout()">🔒 Log Out</button>
-    </div>
-  </header>
-  <div id="global-loader" style="display:none;height:4px;width:100%;background:#d1fae5;overflow:hidden;">
-    <div style="width:35%;height:100%;background:var(--green);animation:gf-indeterminate 1s infinite ease-in-out;"></div>
-  </div>
-  <div id="update-banner" style="display:none;background:#1d4ed8;color:#fff;padding:10px 20px;font-size:0.88rem;font-weight:600;justify-content:space-between;align-items:center;gap:12px;">
-    <span>🚀 A new update / fix has been deployed! Please reload the page to get the latest version.</span>
-    <button class="small" style="background:#fff;color:#1d4ed8;border:none;" onclick="location.reload()">🔄 Reload Page</button>
   </div>
 
-  <nav class="tabs-bar">
-    <button class="tab-btn active" onclick="switchTab('schedule', this)">📅 Today's Schedule</button>
-    <button class="tab-btn" onclick="switchTab('crews', this)">👥 Crews & Vehicles</button>
-    <button class="tab-btn" onclick="switchTab('logs', this)">📋 Activity Log</button>
-  </nav>
+  <!-- MAIN APPLICATION -->
+  <div id="app-shell" style="display:none;">
+    <header>
+      <div class="brand">
+        <div class="brand-logo">FF</div>
+        <h1>FieldFlow</h1>
+        <span id="header-company" class="company-pill"></span>
+        <input id="date-picker" type="date" onchange="loadBoard()" />
+      </div>
+      <div class="header-actions">
+        <span id="working-pill" style="display:none;background:rgba(255,255,255,0.15);padding:4px 10px;border-radius:999px;font-size:0.76rem;font-weight:600;">Working...</span>
+        <button id="undo-btn" class="secondary-light" onclick="undoLast()" disabled>Undo</button>
+        <button class="secondary-light" onclick="openRoutesModal()">Routes &amp; Loadout</button>
+        <button class="secondary-light" onclick="rainOutDay()">Rain-Out</button>
+        <button class="secondary-light" onclick="openBulkModal()">Import / Bulk</button>
+        <button class="secondary-light" onclick="openPlanDayModal()">Plan Day</button>
+        <button class="primary" onclick="openAddJob()">+ New Job</button>
+        <button class="secondary-light" onclick="openFeedbackModal()">Feedback</button>
+        <button class="secondary-light" onclick="logout()">Log Out</button>
+      </div>
+    </header>
+    <div id="global-loader" style="display:none;height:3px;width:100%;background:#dcfce7;overflow:hidden;">
+      <div style="width:35%;height:100%;background:var(--accent);animation:gf-indeterminate 1s infinite ease-in-out;"></div>
+    </div>
+    <div id="update-banner" style="display:none;background:#1d4ed8;color:#fff;padding:10px 24px;font-size:0.85rem;font-weight:600;justify-content:space-between;align-items:center;gap:12px;">
+      <span>A new update has been deployed. Reload the page to load the latest version.</span>
+      <button class="small" style="background:#fff;color:#1d4ed8;border:none;" onclick="location.reload()">Reload Page</button>
+    </div>
 
-  <div class="container">
-    <!-- FIRST-TIME SETUP WIZARD (shown only when DB has no teams yet) -->
-    <div id="setup-screen" style="display:none; max-width:860px; margin:0 auto;">
-      <div class="panel" style="border-color:#c5e3ce;">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+    <nav class="tabs-bar">
+      <button class="tab-btn active" onclick="switchTab('schedule', this)">Today's Schedule</button>
+      <button class="tab-btn" onclick="switchTab('crews', this)">Crews &amp; Vehicles</button>
+      <button class="tab-btn" onclick="switchTab('logs', this)">Activity Log</button>
+    </nav>
+
+    <div class="container">
+      <!-- FIRST-TIME SETUP WIZARD -->
+      <div id="setup-screen" style="display:none; max-width:860px; margin:0 auto;">
+        <div class="panel">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+            <div>
+              <h2 style="margin:0;font-size:1.2rem;">Company Workspace Setup</h2>
+              <div style="font-size:0.85rem;color:var(--muted);">Add your service areas, fleet vehicles, and workers to get started.</div>
+            </div>
+            <button onclick="resetDemo()">Load Sample Data</button>
+          </div>
+
+          <h3 style="margin-top:16px;">1. Service Areas / Locations</h3>
+          <div style="font-size:0.8rem;color:var(--muted);margin-bottom:6px;">Enter the neighborhoods, towns, or areas you serve.</div>
+          <div id="setup-zones" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;"></div>
+          <div style="display:flex;gap:8px;margin-bottom:12px;">
+            <input id="setup-zone-input" placeholder="e.g. Thornhill, Vaughan, North York, Downtown..." style="flex:1;padding:7px 10px;border:1px solid var(--border-strong);border-radius:7px;" onkeydown="if(event.key==='Enter') addSetupZoneFromInput()" />
+            <button class="small" onclick="addSetupZoneFromInput()">+ Add Location</button>
+          </div>
+
+          <h3 style="margin-top:16px;">2. Trucks &amp; Vans</h3>
+          <div id="setup-vehicles" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;"></div>
+          <button class="small" onclick="addSetupVehicle()">+ Add Vehicle</button>
+
+          <h3 style="margin-top:18px;">3. Workers</h3>
+          <div id="setup-workers" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;"></div>
+          <button class="small" onclick="addSetupWorker()">+ Add Worker</button>
+
+          <div style="margin-top:22px;display:flex;justify-content:flex-end;">
+            <button class="primary" style="padding:10px 20px;font-size:0.9rem;" onclick="submitCompanySetup()">Save &amp; Open Dispatch Board</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="main-app">
+        <div id="welcome-tip" class="welcome-tip">
           <div>
-            <h2 style="margin:0;color:var(--green-dark);">🌿 Welcome! Let's set up your company</h2>
-            <div style="font-size:0.86rem;color:var(--muted);">Add your trucks/vans, teams, and crew members below. You can always change or add more later.</div>
+            <strong>Quick Start:</strong> Type any schedule change below (e.g., <em>"Sam is sick"</em> or <em>"Team 1 is 45m late"</em>), use <strong>Plan Day</strong> to schedule saved clients in one click, or open <strong>Crews &amp; Vehicles</strong> to manage your roster.
           </div>
-          <button onclick="resetDemo()">✨ Load Sample Demo Instead</button>
+          <button class="small" onclick="dismissTip()">Dismiss</button>
         </div>
 
-        <h3 style="margin-top:16px;">1. Service Areas / Locations</h3>
-        <div style="font-size:0.8rem;color:var(--muted);margin-bottom:6px;">Enter the neighborhoods, towns, or areas you work in (no house addresses needed).</div>
-        <div id="setup-zones" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;"></div>
-        <div style="display:flex;gap:8px;margin-bottom:10px;">
-          <input id="setup-zone-input" placeholder="e.g. Thornhill, Vaughan, North York, Downtown..." style="flex:1;padding:7px;border:1px solid var(--border);border-radius:7px;" onkeydown="if(event.key==='Enter') addSetupZoneFromInput()" />
-          <button class="small" onclick="addSetupZoneFromInput()">+ Add Location</button>
+        <!-- TAB 1: SCHEDULE -->
+        <div id="tab-schedule">
+          <div class="ai-bar">
+            <div class="ai-input-row">
+              <input id="ai-input" type="text" placeholder="Tell the AI what changed (e.g. 'Carlos is sick', 'Team 1 is 45m late', 'Truck 2 tailgate broke')..." onkeydown="if(event.key==='Enter') sendAI()" />
+              <button id="ai-submit-btn" class="primary" onclick="sendAI()">Update Schedule</button>
+              <button id="opt-btn" onclick="rebalanceAll()">Optimize</button>
+              <button onclick="clearTodayJobs()">Clear Day</button>
+            </div>
+            <div class="quick-chips">
+              <span>Examples:</span>
+              <button class="chip" onclick="usePrompt('Carlos called in sick today')">Worker sick</button>
+              <button class="chip" onclick="usePrompt('Team 1 is running 45 minutes behind')">Team delayed</button>
+              <button class="chip" onclick="usePrompt('Truck 1 broke down')">Vehicle down</button>
+            </div>
+            <div id="ai-response" class="ai-response"></div>
+          </div>
+
+          <div id="warnings-box" class="warnings-box"></div>
+
+          <div id="unassigned-panel" class="panel" style="display:none; border-color:#fecaca;">
+            <h3 style="color:var(--red);">Unassigned / Overflow Jobs</h3>
+            <div id="unassigned-list" class="jobs-list"></div>
+          </div>
+
+          <div id="teams-grid" class="teams-grid"></div>
         </div>
 
-        <h3 style="margin-top:16px;">2. Trucks &amp; Vans</h3>
-        <div id="setup-vehicles" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;"></div>
-        <button class="small" onclick="addSetupVehicle()">+ Add Vehicle</button>
+        <!-- TAB 2: CREWS & VEHICLES -->
+        <div id="tab-crews" style="display:none;">
+          <div class="panel">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+              <h3 style="margin:0;">Crew Roster (Click worker to toggle Active / Sick)</h3>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <input id="new-team-name" placeholder="New team name..." style="padding:5px 8px;border:1px solid var(--border);border-radius:7px;font-size:0.82rem;" onkeydown="if(event.key==='Enter') quickAddTeam()" />
+                <button class="small" onclick="quickAddTeam()">+ Add Team</button>
+                <button class="primary small" onclick="autoFormTeams()">Auto-Form Today's Teams</button>
+              </div>
+            </div>
+            <div id="crews-manage-grid" class="teams-grid"></div>
+            <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <strong style="font-size:0.84rem;">Unassigned Floaters:</strong>
+              <div id="floaters-list" class="crew-list"></div>
+            </div>
+            <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <input id="new-worker-name" placeholder="New worker name..." style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
+              <select id="new-worker-team" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;"></select>
+              <label style="font-size:0.82rem;display:flex;align-items:center;gap:4px;"><input id="new-worker-driver" type="checkbox" /> Can Drive</label>
+              <input id="new-worker-skills" placeholder="Skills (e.g. mowing,hedging)" value="mowing,hedging" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
+              <button class="primary small" onclick="quickAddWorker()">+ Add Worker</button>
+            </div>
+          </div>
 
-        <h3 style="margin-top:18px;">3. Workers</h3>
-        <div id="setup-workers" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;"></div>
-        <button class="small" onclick="addSetupWorker()">+ Add Worker</button>
+          <div class="panel">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+              <h3 style="margin:0;">Service Areas / Locations</h3>
+              <button class="small" onclick="aiCleanupLocations()">AI Clean Up Locations &amp; Typos</button>
+            </div>
+            <div id="zones-list" class="crew-list" style="margin-bottom:10px;"></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <input id="new-zone-name" placeholder="Add new area..." style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" onkeydown="if(event.key==='Enter') quickAddZone()" />
+              <button class="primary small" onclick="quickAddZone()">+ Add Area</button>
+            </div>
+          </div>
 
-        <div style="margin-top:22px;display:flex;justify-content:flex-end;">
-          <button class="primary" style="padding:10px 20px;font-size:0.95rem;" onclick="submitCompanySetup()">🚀 Save &amp; Open Dispatch Board</button>
-        </div>
-      </div>
-    </div>
+          <div class="panel">
+            <h3>Fleet Vehicles</h3>
+            <div id="fleet-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+            <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <input id="new-veh-name" placeholder="Vehicle name (e.g. Truck 4)" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
+              <select id="new-veh-type" onchange="toggleCustomVehType()" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;">
+                <option value="truck">Truck</option>
+                <option value="van">Van</option>
+                <option value="truck_trailer">Truck + Trailer</option>
+                <option value="trailer">Trailer (Hitch-on)</option>
+                <option value="dump_truck">Dump Truck</option>
+                <option value="other">Other (type your own)...</option>
+              </select>
+              <input id="new-veh-custom-type" placeholder="Custom type..." style="display:none;padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
+              <label style="font-size:0.82rem;color:var(--muted);display:flex;align-items:center;gap:4px;">Seats:
+                <input id="new-veh-cap" type="number" value="5" min="0" max="10" style="width:65px;padding:6px 8px;border:1px solid var(--border);border-radius:7px;" />
+              </label>
+              <button class="primary small" onclick="quickAddVehicle()">+ Add Vehicle</button>
+            </div>
+          </div>
 
-    <div id="main-app">
-    <!-- Dismissible First-Time Tip -->
-    <div id="welcome-tip" class="welcome-tip">
-      <div>
-        <strong>Quick Start:</strong> Type updates in the box below (like <em>"Carlos is sick"</em> or <em>"Team Alpha is 45m late"</em>), click <strong>+ New Job</strong> to auto-schedule a client, or open <strong>Crews & Vehicles</strong> to toggle workers and trucks.
-      </div>
-      <button class="small" onclick="dismissTip()">Got it</button>
-    </div>
+          <div class="panel">
+            <h3>Workday Hours &amp; Break Buffer</h3>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:0.84rem;">
+              <label>Start:
+                <select id="cfg-start" style="padding:6px 8px;border:1px solid var(--border);border-radius:7px;">
+                  <option value="360">6:00 AM</option>
+                  <option value="420">7:00 AM</option>
+                  <option value="450">7:30 AM</option>
+                  <option value="480">8:00 AM</option>
+                  <option value="540">9:00 AM</option>
+                </select>
+              </label>
+              <label>End:
+                <select id="cfg-end" style="padding:6px 8px;border:1px solid var(--border);border-radius:7px;">
+                  <option value="960">4:00 PM</option>
+                  <option value="1020">5:00 PM</option>
+                  <option value="1080">6:00 PM</option>
+                  <option value="1140">7:00 PM</option>
+                </select>
+              </label>
+              <label>Break Buffer (min):
+                <input id="cfg-break" type="number" value="60" min="0" max="120" step="15" style="width:70px;padding:6px 8px;border:1px solid var(--border);border-radius:7px;" />
+              </label>
+              <button class="primary small" onclick="saveScheduleSettings()">Save &amp; Re-Optimize</button>
+            </div>
+          </div>
 
-    <!-- TAB 1: SCHEDULE -->
-    <div id="tab-schedule">
-      <div class="ai-bar">
-        <div class="ai-input-row">
-          <input id="ai-input" type="text" placeholder="Tell the AI what changed (e.g. 'Carlos is sick', 'Team Alpha is 45m late', 'Truck 3 broke down')..." onkeydown="if(event.key==='Enter') sendAI()" />
-          <button id="ai-submit-btn" class="primary" onclick="sendAI()">Update Schedule</button>
-          <button id="opt-btn" onclick="rebalanceAll()" title="Re-optimize all jobs">⚡ Optimize</button>
-          <button onclick="clearTodayJobs()" title="Clear all jobs for this date only">🧹 Clear Day</button>
-        </div>
-        <div class="quick-chips">
-          <span>Examples:</span>
-          <button class="chip" onclick="usePrompt('Carlos called in sick today')">Carlos is sick</button>
-          <button class="chip" onclick="usePrompt('Team Alpha is running 60 minutes behind')">Team Alpha +60m late</button>
-          <button class="chip" onclick="usePrompt('Truck 3 broke down')">Truck 3 broke down</button>
-        </div>
-        <div id="ai-response" class="ai-response"></div>
-      </div>
-
-      <div id="warnings-box" class="warnings-box"></div>
-
-      <div id="unassigned-panel" class="panel" style="display:none; border-color:#fecaca;">
-        <h3 style="color:var(--red);">⚠ Unassigned / Overflow Jobs</h3>
-        <div id="unassigned-list" class="jobs-list"></div>
-      </div>
-
-      <div id="teams-grid" class="teams-grid"></div>
-    </div>
-
-    <!-- TAB 2: CREWS & VEHICLES -->
-    <div id="tab-crews" style="display:none;">
-      <div class="panel">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
-          <h3 style="margin:0;">👥 Today's Crew Roster (Click any worker to toggle Active / Sick)</h3>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <input id="new-team-name" placeholder="New team name..." style="padding:5px 8px;border:1px solid var(--border);border-radius:7px;font-size:0.82rem;" onkeydown="if(event.key==='Enter') quickAddTeam()" />
-            <button class="small" onclick="quickAddTeam()">+ Add Team</button>
-            <button class="primary small" onclick="autoFormTeams()">⚡ Auto-Form Today's Teams</button>
+          <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+            <button class="danger" onclick="openResetModal()">Reset All</button>
+            <button onclick="resetDemo()">Load Sample Data</button>
           </div>
         </div>
-        <div id="crews-manage-grid" class="teams-grid"></div>
-        <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <strong style="font-size:0.86rem;">Backup Floaters (Unassigned Workers):</strong>
-          <div id="floaters-list" class="crew-list"></div>
-        </div>
-        <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <input id="new-worker-name" placeholder="New worker name..." style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
-          <select id="new-worker-team" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;"></select>
-          <label style="font-size:0.82rem;display:flex;align-items:center;gap:4px;"><input id="new-worker-driver" type="checkbox" /> Can Drive</label>
-          <input id="new-worker-skills" placeholder="Skills (e.g. mowing,hedging)" value="mowing,hedging" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
-          <button class="primary small" onclick="quickAddWorker()">+ Add Worker</button>
-        </div>
-      </div>
 
-      <div class="panel">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-          <h3 style="margin:0;">📍 Service Zones / Areas</h3>
-          <button class="small" onclick="aiCleanupLocations()">🧹 AI Clean Up Locations &amp; Typos</button>
+        <!-- TAB 3: ACTIVITY LOG -->
+        <div id="tab-logs" style="display:none;">
+          <div class="panel">
+            <h3>Dispatch Activity Log</h3>
+            <div id="logs-list"></div>
+          </div>
         </div>
-        <div id="zones-list" class="crew-list" style="margin-bottom:10px;"></div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <input id="new-zone-name" placeholder="Add new zone/neighborhood..." style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" onkeydown="if(event.key==='Enter') quickAddZone()" />
-          <button class="primary small" onclick="quickAddZone()">+ Add Zone</button>
-        </div>
-      </div>
-
-      <div class="panel">
-        <h3>🚚 Trucks & Van Fleet</h3>
-        <div id="fleet-list" style="display:flex;flex-direction:column;gap:8px;"></div>
-        <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <input id="new-veh-name" placeholder="Vehicle name (e.g. Truck 4)" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
-          <select id="new-veh-type" onchange="toggleCustomVehType()" style="padding:6px 10px;border:1px solid var(--border);border-radius:7px;">
-            <option value="truck">Truck</option>
-            <option value="van">Van</option>
-            <option value="truck_trailer">Truck + Trailer</option>
-            <option value="trailer">Trailer (Hitch-on)</option>
-            <option value="dump_truck">Dump Truck</option>
-            <option value="other">Other (type your own)...</option>
-          </select>
-          <input id="new-veh-custom-type" placeholder="Custom vehicle/addition..." style="display:none;padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
-          <label style="font-size:0.82rem;color:var(--muted);display:flex;align-items:center;gap:4px;">Seats:
-            <input id="new-veh-cap" type="number" value="5" min="0" max="10" style="width:65px;padding:6px 8px;border:1px solid var(--border);border-radius:7px;" title="Passenger seats (0 for trailer)" />
-          </label>
-          <button class="primary small" onclick="quickAddVehicle()">+ Add Vehicle</button>
-        </div>
-      </div>
-
-      <div class="panel">
-        <h3>⏱️ Workday Hours &amp; Break Buffer</h3>
-        <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:0.84rem;">
-          <label>Start:
-            <select id="cfg-start" style="padding:6px 8px;border:1px solid var(--border);border-radius:7px;">
-              <option value="360">6:00 AM</option>
-              <option value="420">7:00 AM</option>
-              <option value="450">7:30 AM</option>
-              <option value="480">8:00 AM</option>
-              <option value="540">9:00 AM</option>
-            </select>
-          </label>
-          <label>End:
-            <select id="cfg-end" style="padding:6px 8px;border:1px solid var(--border);border-radius:7px;">
-              <option value="960">4:00 PM</option>
-              <option value="1020">5:00 PM</option>
-              <option value="1080">6:00 PM</option>
-              <option value="1140">7:00 PM</option>
-            </select>
-          </label>
-          <label>Break Buffer (min):
-            <input id="cfg-break" type="number" value="60" min="0" max="120" step="15" style="width:70px;padding:6px 8px;border:1px solid var(--border);border-radius:7px;" />
-          </label>
-          <button class="primary small" onclick="saveScheduleSettings()">Save &amp; Re-Optimize</button>
-        </div>
-      </div>
-
-      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
-        <button class="danger" onclick="openResetModal()">Reset All</button>
-        <button onclick="resetDemo()">↺ Load Sample Demo Data</button>
       </div>
     </div>
-
-    <!-- TAB 3: ACTIVITY LOG -->
-    <div id="tab-logs" style="display:none;">
-      <div class="panel">
-        <h3>📋 Dispatch Activity Log</h3>
-        <div id="logs-list"></div>
-      </div>
-    </div>
-    </div><!-- end #main-app -->
   </div>
 
-  <!-- Add Job Modal -->
+  <!-- MODALS -->
   <div id="job-modal" class="modal-backdrop">
     <div class="modal">
-      <h3>+ Add Client Job</h3>
-
-      <div style="font-size:0.78rem;color:var(--muted);margin-bottom:6px;">Quick 1-Click Templates:</div>
+      <h3>New Client Job</h3>
+      <div style="font-size:0.78rem;color:var(--muted);margin-bottom:6px;">Quick Templates:</div>
       <div class="templates-row">
-        <button class="small" onclick="applyTemplate('mowing', 60, 3, 'truck', 'mower_trailer')">🌿 Lawn Mowing</button>
-        <button class="small" onclick="applyTemplate('hedging', 75, 3, 'any', '')">✂️ Hedge Trim</button>
-        <button class="small" onclick="applyTemplate('tree_work', 120, 4, 'truck', 'chipper')">🌳 Tree + Chipper</button>
-        <button class="small" onclick="applyTemplate('planting', 90, 3, 'van', '')">🌷 Garden Beds</button>
+        <button class="small" onclick="applyTemplate('mowing', 60, 3, 'truck', 'mower_trailer')">Lawn Mowing</button>
+        <button class="small" onclick="applyTemplate('hedging', 75, 3, 'any', '')">Hedge Trim</button>
+        <button class="small" onclick="applyTemplate('tree_work', 120, 4, 'truck', 'chipper')">Tree Work</button>
+        <button class="small" onclick="applyTemplate('planting', 90, 3, 'van', '')">Garden Beds</button>
       </div>
-
       <div class="form-grid">
-        <label class="full">Saved Client (Auto-Fill Repeat Customer)
-          <select id="j-saved-client" onchange="fillFromSavedClient(this.value)">
-            <option value="">-- New Client --</option>
-          </select>
+        <label class="full">Saved Client
+          <select id="j-saved-client" onchange="fillFromSavedClient(this.value)"><option value="">-- New Client --</option></select>
         </label>
-        <label class="full">Client Name <input id="j-client" placeholder="e.g. Mrs. Alvarez" /></label>
-        <label class="full">Street Address <input id="j-address" placeholder="e.g. 55 River Rd, Apt B" /></label>
-        <label>Zone / Area
-          <select id="j-zone" onchange="toggleCustomZone()"></select>
-        </label>
-        <label id="j-zone-custom-wrap" style="display:none;">
-          New Zone Name <input id="j-zone-custom" placeholder="e.g. Northside" />
-        </label>
+        <label class="full">Client Name <input id="j-client" placeholder="e.g. Oakwood HOA" /></label>
+        <label class="full">Street Address <input id="j-address" placeholder="e.g. 55 River Rd" /></label>
+        <label>Area / Zone <select id="j-zone" onchange="toggleCustomZone()"></select></label>
+        <label id="j-zone-custom-wrap" style="display:none;">New Area Name <input id="j-zone-custom" placeholder="e.g. Northside" /></label>
         <label>Job Type
           <select id="j-type" onchange="toggleCustomJobType()">
             <option value="mowing">Mowing</option>
@@ -673,17 +729,15 @@
             <option value="other">Other (type your own)...</option>
           </select>
         </label>
-        <label id="j-type-custom-wrap" class="full" style="display:none;">
-          Custom Job Type <input id="j-type-custom" placeholder="e.g. Sod installation, Gutter cleaning, Leaf removal..." />
-        </label>
-        <label>Duration (minutes) <input id="j-dur" type="number" value="60" min="15" step="15" /></label>
+        <label id="j-type-custom-wrap" class="full" style="display:none;">Custom Job Type <input id="j-type-custom" placeholder="e.g. Sod installation, Leaf removal..." /></label>
+        <label>Duration (min) <input id="j-dur" type="number" value="60" min="15" step="15" /></label>
         <label>Workers Needed <input id="j-workers" type="number" value="3" min="1" max="6" /></label>
-        <label>Repeat Schedule
+        <label>Repeat
           <select id="j-recurrence">
             <option value="none">One-Time</option>
-            <option value="weekly">Weekly (next 8 weeks)</option>
-            <option value="biweekly">Bi-Weekly (every 2 weeks)</option>
-            <option value="monthly">Monthly (next 6 months)</option>
+            <option value="weekly">Weekly</option>
+            <option value="biweekly">Bi-Weekly</option>
+            <option value="monthly">Monthly</option>
             <option value="yearly">Yearly</option>
           </select>
         </label>
@@ -699,16 +753,16 @@
         <label>Client Home?
           <select id="j-present">
             <option value="">Unknown / Either</option>
-            <option value="Home">Client Will Be Home</option>
-            <option value="Not Home">Client Not Home</option>
+            <option value="Home">Client Home</option>
+            <option value="Not Home">Not Home</option>
             <option value="Call on Arrival">Call on Arrival</option>
           </select>
         </label>
-        <label>Gate Code / Key / Access <input id="j-access" placeholder="e.g. Gate #4412, key under mat" /></label>
+        <label>Gate Code / Access <input id="j-access" placeholder="e.g. Gate #4412" /></label>
         <label>Required Vehicle
           <select id="j-vehicle">
             <option value="any">Any Vehicle</option>
-            <option value="truck">Truck (any truck)</option>
+            <option value="truck">Truck (any)</option>
             <option value="truck_trailer">Truck + Trailer</option>
             <option value="trailer">Trailer</option>
             <option value="van">Van</option>
@@ -717,15 +771,15 @@
         </label>
         <label>Required Equipment
           <select id="j-equip">
-            <option value="">None / Standard</option>
+            <option value="">Standard</option>
             <option value="mower_trailer">Mower Trailer</option>
             <option value="chipper">Chipper</option>
             <option value="pruners">Pruners</option>
           </select>
         </label>
-        <label>Client Window
+        <label>Time Window
           <select id="j-window">
-            <option value="">Anytime (8 AM – 5 PM)</option>
+            <option value="">Anytime</option>
             <option value="480-720">Morning (8 AM – 12 PM)</option>
             <option value="720-1020">Afternoon (12 PM – 5 PM)</option>
           </select>
@@ -737,59 +791,27 @@
             <option value="vip">VIP</option>
           </select>
         </label>
-        <label class="full">Extra Notes <input id="j-notes" placeholder="e.g. Dog in backyard, park on side street..." /></label>
+        <label class="full">Notes <input id="j-notes" placeholder="Access instructions, pets, parking..." /></label>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-wrap:wrap;">
         <button onclick="closeAddJob()">Cancel</button>
         <button onclick="submitAddJob(true)">Save &amp; Add Another</button>
-        <button class="primary" onclick="submitAddJob(false)">Add &amp; Auto-Schedule</button>
+        <button class="primary" onclick="submitAddJob(false)">Add &amp; Schedule</button>
       </div>
     </div>
   </div>
 
-  <!-- Feedback Modal -->
-  <div id="feedback-modal" class="modal-backdrop">
-    <div class="modal" style="max-width:600px;">
-      <h3>💬 Feedback &amp; Bug Reports</h3>
-      <div class="form-grid">
-        <label>Type
-          <select id="fb-cat">
-            <option value="bug">Bug / Something Broken</option>
-            <option value="feature">Feature Request</option>
-            <option value="schedule">Scheduling Issue</option>
-          </select>
-        </label>
-        <label>Your Name / Email (optional) <input id="fb-author" placeholder="e.g. Dad" /></label>
-        <label class="full">What happened or what would you like changed?
-          <textarea id="fb-msg" rows="3" style="padding:8px;border:1px solid var(--border);border-radius:7px;font-family:inherit;" placeholder="Describe the issue or idea..."></textarea>
-        </label>
-      </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
-        <button onclick="document.getElementById('feedback-modal').style.display='none'">Close</button>
-        <button class="primary" onclick="submitFeedback()">Send Feedback</button>
-      </div>
-      <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-          <strong style="font-size:0.86rem;">Recent Feedback Inbox</strong>
-          <button class="small" onclick="copyAllOpenFeedback()">📋 Copy Open Feedback for AI</button>
-        </div>
-        <div id="fb-list" style="max-height:200px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;"></div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Edit Job Modal -->
   <div id="edit-job-modal" class="modal-backdrop">
     <div class="modal">
-      <h3>✏️ Edit Job</h3>
+      <h3>Edit Job</h3>
       <input id="ej-id" type="hidden" />
       <div class="form-grid">
         <label class="full">Street Address <input id="ej-address" /></label>
-        <label>Zone / Area <select id="ej-zone"></select></label>
+        <label>Area / Zone <select id="ej-zone"></select></label>
         <label>Job Type <input id="ej-type" /></label>
         <label>Duration (min) <input id="ej-dur" type="number" min="15" step="15" /></label>
         <label>Workers Needed <input id="ej-workers" type="number" min="1" max="10" /></label>
-        <label>Building Type <input id="ej-building" placeholder="Residential, Commercial..." /></label>
+        <label>Building Type <input id="ej-building" /></label>
         <label>Client Home?
           <select id="ej-present">
             <option value="">Unknown / Either</option>
@@ -798,8 +820,8 @@
             <option value="Call on Arrival">Call on Arrival</option>
           </select>
         </label>
-        <label class="full">Gate Code / Key / Access <input id="ej-access" /></label>
-        <label class="full">Extra Notes <input id="ej-notes" /></label>
+        <label class="full">Gate Code / Access <input id="ej-access" /></label>
+        <label class="full">Notes <input id="ej-notes" /></label>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
         <button onclick="document.getElementById('edit-job-modal').style.display='none'">Cancel</button>
@@ -808,10 +830,9 @@
     </div>
   </div>
 
-  <!-- Quick Plan Day (Checklist of Saved Clients) Modal -->
   <div id="plan-day-modal" class="modal-backdrop">
     <div class="modal" style="max-width:640px;">
-      <h3>⚡ Quick Plan Day — Check Clients to Schedule</h3>
+      <h3>Plan Day — Select Clients</h3>
       <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
         <input id="plan-search" placeholder="Search client, address, or area..." style="flex:1;min-width:180px;padding:7px 10px;border:1px solid var(--border);border-radius:7px;" oninput="renderPlanClients()" />
         <select id="plan-zone-filter" style="padding:7px 10px;border:1px solid var(--border);border-radius:7px;" onchange="renderPlanClients()"></select>
@@ -827,74 +848,86 @@
     </div>
   </div>
 
-  <!-- Bulk Import / CSV Modal -->
   <div id="bulk-modal" class="modal-backdrop">
     <div class="modal">
-      <h3>📥 Bulk Add Jobs / CSV Import</h3>
-      <p style="font-size:0.82rem;color:var(--muted);margin:0 0 10px;">
-        Paste one job per line (or upload a CSV from Excel / Google Sheets / Jobber / LMN):<br/>
-        <code>Client | Address | Area/Zone | Job Type | Minutes | Vehicle | Notes</code>
+      <h3>Bulk Add / Import Jobs</h3>
+      <p style="font-size:0.8rem;color:var(--muted);margin:0 0 10px;">
+        Paste one job per line or upload a CSV:<br/>
+        <code>Client | Address | Area | Job Type | Minutes | Vehicle | Notes</code>
       </p>
       <div style="margin-bottom:8px;">
         <input id="bulk-file-input" type="file" accept=".csv,.txt" multiple onchange="loadBulkFile(this)" style="font-size:0.82rem;" />
       </div>
-      <textarea id="bulk-text" rows="5" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:8px;font-family:ui-monospace,monospace;font-size:0.8rem;" placeholder="Mrs. Alvarez | 55 River Rd | Thornhill | mowing | 60 | truck | Gate #4412&#10;Oakwood Plaza | 200 Main St | North York | hedging | 90 | any | Commercial&#10;Dr. Lin | 18 Pine Ave | Vaughan | tree_work | 120 | truck |"></textarea>
+      <textarea id="bulk-text" rows="5" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:8px;font-family:ui-monospace,monospace;font-size:0.8rem;" placeholder="Oakwood HOA | 142 Oakwood Ave | Thornhill | mowing | 90 | truck | Gate #4412"></textarea>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
         <button onclick="document.getElementById('bulk-modal').style.display='none'">Cancel</button>
-        <button class="primary" onclick="submitBulkJobs()">Import &amp; Auto-Schedule All</button>
+        <button class="primary" onclick="submitBulkJobs()">Import &amp; Schedule</button>
       </div>
-
       <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
-        <h4 style="margin:0 0 6px;">📂 Import Directly From Jobber (This Account Only)</h4>
-        <p style="font-size:0.8rem;color:var(--muted);margin:0 0 10px;">
-          Upload your exported <strong>Jobber Clients CSV</strong> and/or <strong>Jobber Jobs/Visits CSV</strong>. Past jobs are saved as client history for the AI; today's &amp; future jobs are scheduled automatically.
-        </p>
+        <h4 style="margin:0 0 6px;">Import From Jobber</h4>
+        <p style="font-size:0.79rem;color:var(--muted);margin:0 0 10px;">Upload exported Jobber Clients and/or Jobs/Visits CSV files into this company account.</p>
         <div class="form-grid">
-          <label>Jobber Clients CSV(s) (optional)
-            <input id="jobber-clients-file" type="file" accept=".csv" multiple />
-          </label>
-          <label>Jobber Jobs / Visits CSV(s) (optional)
-            <input id="jobber-jobs-file" type="file" accept=".csv" multiple />
-          </label>
+          <label>Jobber Clients CSV(s) <input id="jobber-clients-file" type="file" accept=".csv" multiple /></label>
+          <label>Jobber Jobs / Visits CSV(s) <input id="jobber-jobs-file" type="file" accept=".csv" multiple /></label>
         </div>
         <div style="display:flex;justify-content:flex-end;margin-top:10px;">
-          <button id="jobber-import-btn" class="primary" onclick="submitJobberImport()">📂 Import From Jobber</button>
+          <button id="jobber-import-btn" class="primary" onclick="submitJobberImport()">Import From Jobber</button>
         </div>
         <div id="import-progress" style="display:none;margin-top:12px;">
-          <div style="font-size:0.82rem;color:var(--green-dark);font-weight:600;margin-bottom:4px;" id="import-progress-text">⏳ Importing files &amp; organizing schedule...</div>
-          <div style="width:100%;height:8px;background:#e5e7eb;border-radius:999px;overflow:hidden;">
-            <div id="import-progress-bar" style="width:35%;height:100%;background:var(--green);border-radius:999px;animation:gf-indeterminate 1.2s infinite ease-in-out;"></div>
+          <div style="font-size:0.82rem;color:var(--accent);font-weight:600;margin-bottom:4px;" id="import-progress-text">Importing...</div>
+          <div style="width:100%;height:6px;background:#e2e8f0;border-radius:999px;overflow:hidden;">
+            <div style="width:35%;height:100%;background:var(--accent);border-radius:999px;animation:gf-indeterminate 1.2s infinite ease-in-out;"></div>
           </div>
         </div>
       </div>
     </div>
   </div>
-  <style>
-    @keyframes gf-indeterminate {
-      0% { transform: translateX(-100%); }
-      100% { transform: translateX(300%); }
-    }
-  </style>
 
-  <!-- Crew Routes Modal -->
   <div id="routes-modal" class="modal-backdrop">
     <div class="modal">
-      <h3>📋 Daily Crew Routes</h3>
+      <h3>Daily Crew Routes &amp; Loadout</h3>
       <div id="routes-content"></div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
-        <button onclick="window.print()">🖨️ Print</button>
+        <button onclick="window.print()">Print</button>
         <button class="primary" onclick="document.getElementById('routes-modal').style.display='none'">Close</button>
       </div>
     </div>
   </div>
 
-  <!-- Reset All Warning Modal -->
+  <div id="feedback-modal" class="modal-backdrop">
+    <div class="modal" style="max-width:600px;">
+      <h3>Feedback &amp; Issue Tracker</h3>
+      <div class="form-grid">
+        <label>Type
+          <select id="fb-cat">
+            <option value="bug">Bug / Issue</option>
+            <option value="feature">Feature Request</option>
+            <option value="schedule">Scheduling Issue</option>
+          </select>
+        </label>
+        <label>Your Name (optional) <input id="fb-author" placeholder="e.g. Alex / Operations" /></label>
+        <label class="full">Details
+          <textarea id="fb-msg" rows="3" placeholder="Describe the issue or improvement..."></textarea>
+        </label>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+        <button onclick="document.getElementById('fb-modal-close') && null; document.getElementById('feedback-modal').style.display='none'">Close</button>
+        <button class="primary" onclick="submitFeedback()">Submit Feedback</button>
+      </div>
+      <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <strong style="font-size:0.84rem;">Feedback History</strong>
+          <button class="small" onclick="copyAllOpenFeedback()">Copy Open Items</button>
+        </div>
+        <div id="fb-list" style="max-height:200px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;"></div>
+      </div>
+    </div>
+  </div>
+
   <div id="reset-modal" class="modal-backdrop">
     <div class="modal" style="border:2px solid #fecaca;">
-      <h3 style="color:var(--red);">⚠️ Reset All Data?</h3>
-      <p style="font-size:0.9rem;color:var(--text);margin:0 0 14px;">
-        This will <strong>permanently delete</strong> all teams, workers, vehicles, and scheduled jobs, and return you to the First-Time Setup Wizard. This cannot be undone.
-      </p>
+      <h3 style="color:var(--red);">Reset All Company Data?</h3>
+      <p style="font-size:0.88rem;margin:0 0 14px;">This will permanently delete all teams, workers, vehicles, clients, and scheduled jobs for this account and return to Setup. This cannot be undone.</p>
       <div style="display:flex;justify-content:flex-end;gap:8px;">
         <button onclick="document.getElementById('reset-modal').style.display='none'">Cancel</button>
         <button class="danger" onclick="confirmResetAll()">Yes, Reset Everything</button>
@@ -902,32 +935,9 @@
     </div>
   </div>
 
-  <!-- Optional Auth Modal -->
-  <div id="auth-modal" class="modal-backdrop">
-    <div class="modal">
-      <h3>🔒 GardenFlow Access</h3>
-      <div class="form-grid">
-        <label id="email-wrap" class="full" style="display:none;">Email <input id="auth-email" type="email" placeholder="you@company.com" /></label>
-        <label id="pw-wrap" class="full" style="display:none;">Company Password <input id="auth-pw" type="password" /></label>
-        <label id="gum-wrap" class="full" style="display:none;">Gumroad License Key <input id="auth-gum" placeholder="XXXXXXXX-XXXXXXXX-..." /></label>
-      </div>
-      <div id="auth-err" style="color:var(--red);font-size:0.82rem;margin-top:6px;"></div>
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;">
-        <a href="#" style="font-size:0.78rem;color:var(--muted);" onclick="event.preventDefault(); toggleForgotBox();">Forgot password / Change email?</a>
-        <button class="primary" onclick="verifyAuth()">Unlock</button>
-      </div>
-      <div id="forgot-box" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);font-size:0.8rem;color:var(--muted);">
-        To reset your locked email, enter your <strong>SESSION_SECRET</strong> (or <strong>RESET_CODE</strong>) from Render Environment Variables. To reset your password, update <code>APP_PASSWORD</code> in Render.
-        <div style="display:flex;gap:6px;margin-top:8px;">
-          <input id="recovery-code" type="password" placeholder="Recovery code / SESSION_SECRET" style="flex:1;padding:6px 8px;border:1px solid var(--border);border-radius:6px;" />
-          <button class="small" onclick="submitRecoveryReset()">Reset Email</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
   <script>
     let boardData = null;
+    let _inFlight = 0;
 
     if (localStorage.getItem("gf_tip_dismissed")) {
       document.getElementById("welcome-tip").style.display = "none";
@@ -935,6 +945,79 @@
     function dismissTip() {
       localStorage.setItem("gf_tip_dismissed", "1");
       document.getElementById("welcome-tip").style.display = "none";
+    }
+
+    function _setBusy(delta) {
+      _inFlight = Math.max(0, _inFlight + delta);
+      const loader = document.getElementById("global-loader");
+      const pill = document.getElementById("working-pill");
+      if (loader) loader.style.display = _inFlight > 0 ? "block" : "none";
+      if (pill) pill.style.display = _inFlight > 0 ? "inline-block" : "none";
+    }
+
+    async function api(url, opts = {}) {
+      _setBusy(1);
+      try {
+        const res = await fetch(url, { headers: { "Content-Type": "application/json" }, ...opts });
+        if (res.status === 401 && !url.startsWith("/api/auth/")) {
+          location.reload();
+          return;
+        }
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: "Request failed" }));
+          throw new Error(err.detail || "Request failed");
+        }
+        return res.json();
+      } finally {
+        _setBusy(-1);
+      }
+    }
+
+    function switchAuthTab(mode) {
+      document.getElementById("tab-signin").classList.toggle("active", mode === "login");
+      document.getElementById("tab-signup").classList.toggle("active", mode === "register");
+      document.getElementById("login-form").style.display = mode === "login" ? "grid" : "none";
+      document.getElementById("register-form").style.display = mode === "register" ? "grid" : "none";
+      document.getElementById("auth-err").textContent = "";
+    }
+
+    async function submitLogin() {
+      document.getElementById("auth-err").textContent = "";
+      try {
+        await api("/api/auth/login", {
+          method: "POST",
+          body: JSON.stringify({
+            email: document.getElementById("login-email").value,
+            password: document.getElementById("login-pw").value,
+          }),
+        });
+        location.reload();
+      } catch (e) {
+        document.getElementById("auth-err").textContent = e.message;
+      }
+    }
+
+    async function submitRegister() {
+      document.getElementById("auth-err").textContent = "";
+      try {
+        await api("/api/auth/register", {
+          method: "POST",
+          body: JSON.stringify({
+            company_name: document.getElementById("reg-company").value,
+            email: document.getElementById("reg-email").value,
+            password: document.getElementById("reg-pw").value,
+            license_key: document.getElementById("reg-gum").value,
+          }),
+        });
+        location.reload();
+      } catch (e) {
+        document.getElementById("auth-err").textContent = e.message;
+      }
+    }
+
+    async function logout() {
+      await api("/api/auth/logout", { method: "POST" });
+      location.reload();
     }
 
     function switchTab(tab, btn) {
@@ -949,36 +1032,6 @@
       const el = document.getElementById("date-picker");
       if (!el.value) el.value = new Date().toISOString().slice(0, 10);
       return el.value;
-    }
-
-    let _inFlight = 0;
-    function _setBusy(delta) {
-      _inFlight = Math.max(0, _inFlight + delta);
-      const loader = document.getElementById("global-loader");
-      const pill = document.getElementById("working-pill");
-      if (loader) loader.style.display = _inFlight > 0 ? "block" : "none";
-      if (pill) pill.style.display = _inFlight > 0 ? "inline-block" : "none";
-    }
-
-    async function api(url, opts = {}) {
-      _setBusy(1);
-      try {
-        const res = await fetch(url, {
-          headers: { "Content-Type": "application/json" },
-          ...opts,
-        });
-        if (res.status === 401) {
-          location.reload();
-          return;
-        }
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({ detail: "Request failed" }));
-          throw new Error(err.detail || "Request failed");
-        }
-        return res.json();
-      } finally {
-        _setBusy(-1);
-      }
     }
 
     function showAIResponse(msg, isError = false) {
@@ -1000,14 +1053,14 @@
       const prompt = input.value.trim();
       if (!prompt) return;
       btn.disabled = true;
-      btn.textContent = "⏳ Updating...";
-      showAIResponse("⏳ AI is analyzing & updating the schedule...");
+      btn.textContent = "Updating...";
+      showAIResponse("Analyzing & updating schedule...");
       try {
         const res = await api("/api/dispatch/ai", {
           method: "POST",
           body: JSON.stringify({ prompt, target_date: currentDate() }),
         });
-        showAIResponse((res.ok ? "✅ " : "⚠️ ") + res.summary, !res.ok);
+        showAIResponse(res.summary, !res.ok);
         if (res.ok) input.value = "";
         await loadBoard();
       } catch (e) {
@@ -1023,132 +1076,6 @@
       const res = await api(`/api/workers/${w.id}/status`, {
         method: "POST",
         body: JSON.stringify({ status: next, target_date: currentDate() }),
-      });
-      showAIResponse(res.summary);
-      await loadBoard();
-    }
-
-    async function setDelay(teamId, mins) {
-      const res = await api(`/api/teams/${teamId}/delay`, {
-        method: "POST",
-        body: JSON.stringify({ delay_minutes: mins, target_date: currentDate() }),
-      });
-      showAIResponse(res.summary);
-      await loadBoard();
-    }
-
-    async function setTeamVehicle(teamId, vehicleId) {
-      const res = await api(`/api/teams/${teamId}/vehicle`, {
-        method: "POST",
-        body: JSON.stringify({ vehicle_id: vehicleId ? parseInt(vehicleId, 10) : null, target_date: currentDate() }),
-      });
-      showAIResponse("🚚 " + res.summary);
-      await loadBoard();
-    }
-
-    async function moveWorkerTeam(workerId, teamId) {
-      const res = await api(`/api/workers/${workerId}/status`, {
-        method: "POST",
-        body: JSON.stringify({ team_id: parseInt(teamId, 10), target_date: currentDate() }),
-      });
-      showAIResponse("👤 " + res.summary);
-      await loadBoard();
-    }
-
-    async function saveScheduleSettings() {
-      const res = await api("/api/settings", {
-        method: "POST",
-        body: JSON.stringify({
-          work_start: parseInt(document.getElementById("cfg-start").value, 10),
-          work_end: parseInt(document.getElementById("cfg-end").value, 10),
-          break_buffer: parseInt(document.getElementById("cfg-break").value, 10) || 0,
-          target_date: currentDate(),
-        }),
-      });
-      showAIResponse("⏱️ " + res.summary);
-      await loadBoard();
-    }
-
-    async function deleteJob(jobId) {
-      if (!confirm("Delete this job?")) return;
-      await api(`/api/jobs/${jobId}?target_date=${currentDate()}`, { method: "DELETE" });
-      await loadBoard();
-    }
-
-    let _feedbackCache = [];
-    async function openFeedbackModal() {
-      document.getElementById("feedback-modal").style.display = "flex";
-      await loadFeedbackList();
-    }
-
-    async function loadFeedbackList() {
-      const data = await api("/api/feedback");
-      _feedbackCache = data.items || [];
-      const list = document.getElementById("fb-list");
-      if (!_feedbackCache.length) {
-        list.innerHTML = `<div style="font-size:0.82rem;color:var(--muted);">No feedback submitted yet.</div>`;
-        return;
-      }
-      list.innerHTML = _feedbackCache.map(f => `
-        <div style="padding:8px;border:1px solid var(--border);border-radius:7px;background:${f.status === "resolved" ? "#f9fafb" : "#fff"};font-size:0.8rem;opacity:${f.status === "resolved" ? "0.6" : "1"};">
-          <div style="display:flex;justify-content:space-between;gap:6px;align-items:center;">
-            <span><span class="badge">${f.category}</span> <strong>${f.author || "User"}</strong></span>
-            <div style="display:flex;gap:4px;">
-              ${f.github_issue_url ? `<a href="${f.github_issue_url}" target="_blank" style="font-size:0.74rem;">GitHub Issue</a>` : ""}
-              <button class="small" onclick="toggleFeedbackResolve(${f.id})">${f.status === "resolved" ? "Reopen" : "✓ Fixed"}</button>
-            </div>
-          </div>
-          <div style="margin-top:4px;">${f.message}</div>
-        </div>
-      `).join("");
-    }
-
-    async function submitFeedback() {
-      const message = document.getElementById("fb-msg").value.trim();
-      if (!message) return;
-      const res = await api("/api/feedback", {
-        method: "POST",
-        body: JSON.stringify({
-          category: document.getElementById("fb-cat").value,
-          author: document.getElementById("fb-author").value.trim(),
-          message,
-        }),
-      });
-      document.getElementById("fb-msg").value = "";
-      await loadFeedbackList();
-      if (res.github_issue_url) {
-        showAIResponse("💬 Feedback saved & GitHub Issue created!");
-      }
-    }
-
-    async function toggleFeedbackResolve(id) {
-      await api(`/api/feedback/${id}/resolve`, { method: "POST" });
-      await loadFeedbackList();
-    }
-
-    function copyAllOpenFeedback() {
-      const open = _feedbackCache.filter(f => f.status === "open");
-      if (!open.length) {
-        alert("No open feedback items to copy.");
-        return;
-      }
-      const txt = "Please fix these feedback items from GardenFlow:\n" +
-        open.map((f, i) => `${i + 1}. [${f.category}] (${f.author || "User"}): ${f.message}`).join("\n");
-      navigator.clipboard.writeText(txt);
-      alert("Copied open feedback! Paste it right into your AI chat.");
-    }
-
-    async function clearTodayJobs() {
-      if (!confirm(`Clear all scheduled jobs for ${currentDate()}? (Your clients, workers, and vehicles will stay.)`)) return;
-      const res = await api(`/api/jobs/clear-day?target_date=${currentDate()}`, { method: "POST" });
-      showAIResponse("🧹 " + res.summary);
-      await loadBoard();
-    }
-
-    async function toggleTeamActive(teamId, active) {
-      const res = await api(`/api/teams/${teamId}/active`, {
-        method: "POST",
-        body: JSON.stringify({ active }),
       });
       showAIResponse(res.summary);
       await loadBoard();
@@ -1172,11 +1099,239 @@
       await loadBoard();
     }
 
+    async function setDelay(teamId, mins) {
+      const res = await api(`/api/teams/${teamId}/delay`, {
+        method: "POST",
+        body: JSON.stringify({ delay_minutes: mins, target_date: currentDate() }),
+      });
+      showAIResponse(res.summary);
+      await loadBoard();
+    }
+
+    async function toggleTeamActive(teamId, active) {
+      const res = await api(`/api/teams/${teamId}/active`, { method: "POST", body: JSON.stringify({ active }) });
+      showAIResponse(res.summary);
+      await loadBoard();
+    }
+
+    async function setTeamVehicle(teamId, vehicleId) {
+      const res = await api(`/api/teams/${teamId}/vehicle`, {
+        method: "POST",
+        body: JSON.stringify({ vehicle_id: vehicleId ? parseInt(vehicleId, 10) : null, target_date: currentDate() }),
+      });
+      showAIResponse(res.summary);
+      await loadBoard();
+    }
+
+    async function moveWorkerTeam(workerId, teamId) {
+      const res = await api(`/api/workers/${workerId}/status`, {
+        method: "POST",
+        body: JSON.stringify({ team_id: parseInt(teamId, 10), target_date: currentDate() }),
+      });
+      showAIResponse(res.summary);
+      await loadBoard();
+    }
+
+    async function setStartLocation(teamId, startZone) {
+      const res = await api(`/api/teams/${teamId}/start-location`, {
+        method: "POST",
+        body: JSON.stringify({ start_zone: startZone, target_date: currentDate() }),
+      });
+      showAIResponse(res.summary);
+      await loadBoard();
+    }
+
+    async function toggleVehicle(vehicleId, currentStatus) {
+      const next = currentStatus === "available" ? "maintenance" : "available";
+      const res = await api(`/api/vehicles/${vehicleId}/status`, {
+        method: "POST",
+        body: JSON.stringify({ status: next, target_date: currentDate() }),
+      });
+      showAIResponse(res.summary);
+      await loadBoard();
+    }
+
+    async function updateJob(jobId, payload) {
+      await api(`/api/jobs/${jobId}/update`, {
+        method: "POST",
+        body: JSON.stringify({ ...payload, target_date: currentDate() }),
+      });
+      await loadBoard();
+    }
+
+    async function deleteJob(jobId) {
+      if (!confirm("Delete this job?")) return;
+      await api(`/api/jobs/${jobId}?target_date=${currentDate()}`, { method: "DELETE" });
+      await loadBoard();
+    }
+
+    async function rebalanceAll() {
+      const res = await api(`/api/rebalance?target_date=${currentDate()}`, { method: "POST" });
+      showAIResponse(res.summary);
+      await loadBoard();
+    }
+
+    async function clearTodayJobs() {
+      if (!confirm(`Clear all jobs for ${currentDate()}? (Your clients, workers, and vehicles will remain.)`)) return;
+      const res = await api(`/api/jobs/clear-day?target_date=${currentDate()}`, { method: "POST" });
+      showAIResponse(res.summary);
+      await loadBoard();
+    }
+
+    async function undoLast() {
+      const res = await api("/api/undo", { method: "POST" });
+      showAIResponse(res.summary, !res.ok);
+      await loadBoard();
+    }
+
+    async function rainOutDay() {
+      const res = await api("/api/rain-out", { method: "POST", body: JSON.stringify({ from_date: currentDate() }) });
+      if (res.ok && res.to_date) document.getElementById("date-picker").value = res.to_date;
+      showAIResponse(res.summary, !res.ok);
+      await loadBoard();
+    }
+
+    async function openRoutesModal() {
+      const data = await api(`/api/routes?target_date=${currentDate()}`);
+      document.getElementById("routes-content").innerHTML = data.routes.map(r => `
+        <div class="route-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>${r.team_name}</strong>
+            <button class="small" onclick='navigator.clipboard.writeText(${JSON.stringify(r.text)})'>Copy</button>
+          </div>
+          <pre>${r.text}</pre>
+        </div>
+      `).join("");
+      document.getElementById("routes-modal").style.display = "flex";
+    }
+
+    async function saveScheduleSettings() {
+      const res = await api("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({
+          work_start: parseInt(document.getElementById("cfg-start").value, 10),
+          work_end: parseInt(document.getElementById("cfg-end").value, 10),
+          break_buffer: parseInt(document.getElementById("cfg-break").value, 10) || 0,
+          target_date: currentDate(),
+        }),
+      });
+      showAIResponse(res.summary);
+      await loadBoard();
+    }
+
+    async function resetDemo() {
+      await api(`/api/demo/reset?target_date=${currentDate()}`, { method: "POST" });
+      showAIResponse("Sample schedule loaded.");
+      await loadBoard();
+    }
+
+    function openResetModal() { document.getElementById("reset-modal").style.display = "flex"; }
+
+    async function confirmResetAll() {
+      document.getElementById("reset-modal").style.display = "none";
+      await api("/api/company/clear", { method: "POST" });
+      setupInitialized = false;
+      document.getElementById("setup-vehicles").innerHTML = "";
+      document.getElementById("setup-workers").innerHTML = "";
+      await loadBoard();
+    }
+
+    // --- Modals: Add/Edit Job, Plan Day, Bulk/Jobber, Feedback ---
+    function openAddJob() {
+      const zSel = document.getElementById("j-zone");
+      const zones = (boardData && boardData.zones) ? boardData.zones : ["Main Area"];
+      zSel.innerHTML = zones.map(z => `<option value="${z}">${z}</option>`).join("") +
+        `<option value="__other__">+ Other (type new area)...</option>`;
+      toggleCustomZone();
+      const cSel = document.getElementById("j-saved-client");
+      const clients = (boardData && boardData.clients) ? boardData.clients : [];
+      cSel.innerHTML = `<option value="">-- New Client --</option>` +
+        clients.map(c => `<option value="${c.id}">${c.name} (${c.zone})</option>`).join("");
+      document.getElementById("job-modal").style.display = "flex";
+    }
+    function closeAddJob() { document.getElementById("job-modal").style.display = "none"; }
+    function toggleCustomZone() {
+      document.getElementById("j-zone-custom-wrap").style.display = document.getElementById("j-zone").value === "__other__" ? "flex" : "none";
+    }
+    function toggleCustomJobType() {
+      document.getElementById("j-type-custom-wrap").style.display = document.getElementById("j-type").value === "other" ? "flex" : "none";
+    }
+    function applyTemplate(type, dur, workers, vehicle, equip) {
+      document.getElementById("j-type").value = type;
+      toggleCustomJobType();
+      document.getElementById("j-dur").value = dur;
+      document.getElementById("j-workers").value = workers;
+      document.getElementById("j-vehicle").value = vehicle;
+      document.getElementById("j-equip").value = equip;
+    }
+    function fillFromSavedClient(cid) {
+      if (!cid || !boardData || !boardData.clients) return;
+      const c = boardData.clients.find(x => String(x.id) === String(cid));
+      if (!c) return;
+      document.getElementById("j-client").value = c.name || "";
+      document.getElementById("j-address").value = c.address || "";
+      if (c.zone) document.getElementById("j-zone").value = c.zone;
+      document.getElementById("j-building").value = c.building_type || "";
+      document.getElementById("j-access").value = c.access_code || "";
+      document.getElementById("j-present").value = c.client_present || "";
+      document.getElementById("j-dur").value = c.default_duration || 60;
+      document.getElementById("j-workers").value = c.default_workers || 3;
+      document.getElementById("j-vehicle").value = c.default_vehicle_type || "any";
+      document.getElementById("j-notes").value = c.notes || "";
+      const jt = c.default_job_type || "mowing";
+      const opts = [...document.getElementById("j-type").options].map(o => o.value);
+      if (opts.includes(jt)) { document.getElementById("j-type").value = jt; }
+      else { document.getElementById("j-type").value = "other"; document.getElementById("j-type-custom").value = jt; }
+      toggleCustomJobType();
+    }
+
+    async function submitAddJob(keepOpen = false) {
+      const winVal = document.getElementById("j-window").value;
+      const [ws, we] = winVal ? winVal.split("-").map(Number) : [null, null];
+      const selectedType = document.getElementById("j-type").value;
+      const customType = document.getElementById("j-type-custom").value.trim();
+      const jtype = selectedType === "other" ? (customType || "custom") : selectedType;
+      const selectedZone = document.getElementById("j-zone").value;
+      const customZone = document.getElementById("j-zone-custom").value.trim();
+      const zone = selectedZone === "__other__" ? (customZone || "Main Area") : selectedZone;
+      const res = await api("/api/jobs", {
+        method: "POST",
+        body: JSON.stringify({
+          client_name: document.getElementById("j-client").value.trim() || "New Client",
+          address: document.getElementById("j-address").value.trim() || "TBD",
+          zone,
+          job_type: jtype,
+          duration_minutes: parseInt(document.getElementById("j-dur").value, 10) || 60,
+          required_workers: parseInt(document.getElementById("j-workers").value, 10) || 3,
+          required_vehicle_type: document.getElementById("j-vehicle").value,
+          required_equipment: document.getElementById("j-equip").value,
+          required_skill: selectedType === "other" ? "" : jtype,
+          window_start: ws,
+          window_end: we,
+          recurrence: document.getElementById("j-recurrence").value,
+          building_type: document.getElementById("j-building").value,
+          client_present: document.getElementById("j-present").value,
+          access_code: document.getElementById("j-access").value.trim(),
+          notes: document.getElementById("j-notes").value.trim(),
+          priority: document.getElementById("j-prio").value,
+          scheduled_date: currentDate(),
+        }),
+      });
+      showAIResponse(res.summary);
+      if (keepOpen) {
+        ["j-saved-client", "j-client", "j-address", "j-access", "j-notes"].forEach(id => document.getElementById(id).value = "");
+        document.getElementById("j-client").focus();
+      } else {
+        closeAddJob();
+      }
+      await loadBoard();
+    }
+
     function openEditJobModal(j) {
       document.getElementById("ej-id").value = j.id;
       document.getElementById("ej-address").value = j.address || "";
       const zSel = document.getElementById("ej-zone");
-      const zones = (boardData && boardData.zones) ? boardData.zones : ["Central"];
+      const zones = (boardData && boardData.zones) ? boardData.zones : ["Main Area"];
       zSel.innerHTML = zones.map(z => `<option value="${z}" ${j.zone === z ? "selected" : ""}>${z}</option>`).join("");
       document.getElementById("ej-type").value = j.job_type || "mowing";
       document.getElementById("ej-dur").value = j.duration_minutes || 60;
@@ -1204,103 +1359,6 @@
       document.getElementById("edit-job-modal").style.display = "none";
     }
 
-    async function editJobDuration(jobId, currentDur) {
-      const val = prompt("Enter new duration in minutes:", String(currentDur));
-      if (!val) return;
-      const mins = parseInt(val, 10);
-      if (!mins || mins < 15) return;
-      await updateJob(jobId, { duration_minutes: mins });
-    }
-
-    async function setStartLocation(teamId, startZone) {
-      const res = await api(`/api/teams/${teamId}/start-location`, {
-        method: "POST",
-        body: JSON.stringify({ start_zone: startZone, target_date: currentDate() }),
-      });
-      showAIResponse("📍 " + res.summary);
-      await loadBoard();
-    }
-
-    async function toggleVehicle(vehicleId, currentStatus) {
-      const next = currentStatus === "available" ? "maintenance" : "available";
-      const res = await api(`/api/vehicles/${vehicleId}/status`, {
-        method: "POST",
-        body: JSON.stringify({ status: next, target_date: currentDate() }),
-      });
-      showAIResponse(res.summary);
-      await loadBoard();
-    }
-
-    async function updateJob(jobId, payload) {
-      await api(`/api/jobs/${jobId}/update`, {
-        method: "POST",
-        body: JSON.stringify({ ...payload, target_date: currentDate() }),
-      });
-      await loadBoard();
-    }
-
-    async function rebalanceAll() {
-      const res = await api(`/api/rebalance?target_date=${currentDate()}`, { method: "POST" });
-      showAIResponse("⚡ " + res.summary);
-      await loadBoard();
-    }
-
-    async function undoLast() {
-      const res = await api("/api/undo", { method: "POST" });
-      showAIResponse((res.ok ? "↩️ " : "⚠️ ") + res.summary, !res.ok);
-      await loadBoard();
-    }
-
-    async function rainOutDay() {
-      const res = await api("/api/rain-out", {
-        method: "POST",
-        body: JSON.stringify({ from_date: currentDate() }),
-      });
-      if (res.ok && res.to_date) {
-        document.getElementById("date-picker").value = res.to_date;
-      }
-      showAIResponse("🌧️ " + res.summary, !res.ok);
-      await loadBoard();
-    }
-
-    async function openRoutesModal() {
-      const data = await api(`/api/routes?target_date=${currentDate()}`);
-      document.getElementById("routes-content").innerHTML = data.routes.map(r => `
-        <div class="route-box">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong>${r.team_name}</strong>
-            <button class="small" onclick='navigator.clipboard.writeText(${JSON.stringify(r.text)})'>Copy</button>
-          </div>
-          <pre>${r.text}</pre>
-        </div>
-      `).join("");
-      document.getElementById("routes-modal").style.display = "flex";
-    }
-
-    async function resetDemo() {
-      await api(`/api/demo/reset?target_date=${currentDate()}`, { method: "POST" });
-      showAIResponse("↺ Demo schedule reset.");
-      await loadBoard();
-    }
-
-    function openResetModal() {
-      document.getElementById("reset-modal").style.display = "flex";
-    }
-
-    async function confirmResetAll() {
-      document.getElementById("reset-modal").style.display = "none";
-      await api("/api/company/clear", { method: "POST" });
-      setupInitialized = false;
-      document.getElementById("setup-vehicles").innerHTML = "";
-      document.getElementById("setup-workers").innerHTML = "";
-      await loadBoard();
-    }
-
-    async function logout() {
-      await api("/api/auth/logout", { method: "POST" });
-      location.reload();
-    }
-
     function openPlanDayModal() {
       const zSel = document.getElementById("plan-zone-filter");
       const zones = (boardData && boardData.zones) ? boardData.zones : [];
@@ -1321,22 +1379,19 @@
         return true;
       });
       if (!filtered.length) {
-        list.innerHTML = `<div style="padding:12px;color:var(--muted);font-size:0.85rem;">No saved clients found. Add a job or import from Jobber first!</div>`;
+        list.innerHTML = `<div style="padding:12px;color:var(--muted);font-size:0.84rem;">No saved clients found. Add a job or import from Jobber first.</div>`;
         updatePlanCount();
         return;
       }
       list.innerHTML = filtered.map(c => `
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:6px;background:#f8faf8;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:6px;background:#f8fafc;">
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;flex:1;">
             <input type="checkbox" class="plan-cb" value="${c.id}" onchange="updatePlanCount()" />
-            <span>
-              <strong>${c.name}</strong>
-              <span style="font-size:0.78rem;color:var(--muted);"> • ${c.zone} • ${c.address}</span>
-            </span>
+            <span><strong>${c.name}</strong> <span style="font-size:0.78rem;color:var(--muted);">• ${c.zone} • ${c.address}</span></span>
           </label>
           <div style="display:flex;align-items:center;gap:6px;">
             <span class="badge">${c.default_job_type || "mowing"} (${c.default_duration || 60}m)</span>
-            <button class="small danger" title="Delete saved client" onclick='deleteSavedClient(${c.id}, ${JSON.stringify(c.name)})'>✕</button>
+            <button class="small danger" title="Delete client" onclick='deleteSavedClient(${c.id}, ${JSON.stringify(c.name)})'>×</button>
           </div>
         </div>
       `).join("");
@@ -1351,19 +1406,13 @@
 
     async function submitPlanDay() {
       const ids = [...document.querySelectorAll(".plan-cb:checked")].map(el => parseInt(el.value, 10));
-      if (!ids.length) {
-        alert("Check at least one client to schedule.");
-        return;
-      }
+      if (!ids.length) { alert("Check at least one client."); return; }
       const res = await api("/api/jobs/plan-day", {
         method: "POST",
-        body: JSON.stringify({
-          scheduled_date: currentDate(),
-          items: ids.map(id => ({ client_id: id })),
-        }),
+        body: JSON.stringify({ scheduled_date: currentDate(), items: ids.map(id => ({ client_id: id })) }),
       });
       document.getElementById("plan-day-modal").style.display = "none";
-      showAIResponse("⚡ " + res.summary);
+      showAIResponse(res.summary);
       await loadBoard();
     }
 
@@ -1373,230 +1422,140 @@
       document.getElementById("jobber-jobs-file").value = "";
       document.getElementById("bulk-modal").style.display = "flex";
     }
-
-    async function loadBulkFile(input) {
-      const files = [...(input.files || [])];
-      if (!files.length) return;
-      const texts = await Promise.all(files.map(f => _readFileText(f)));
-      document.getElementById("bulk-text").value = texts.join("\n");
-    }
-
-    async function submitBulkJobs() {
-      const raw_text = document.getElementById("bulk-text").value.trim();
-      if (!raw_text) return;
-      const res = await api("/api/jobs/bulk", {
-        method: "POST",
-        body: JSON.stringify({ raw_text, scheduled_date: currentDate() }),
-      });
-      document.getElementById("bulk-modal").style.display = "none";
-      document.getElementById("bulk-text").value = "";
-      document.getElementById("bulk-file-input").value = "";
-      showAIResponse("📥 " + res.summary);
-      await loadBoard();
-    }
-
     function _readFileText(file) {
-      return new Promise((resolve) => {
+      return new Promise(resolve => {
         if (!file) return resolve("");
         const r = new FileReader();
         r.onload = e => resolve(e.target.result || "");
         r.readAsText(file);
       });
     }
-
+    async function loadBulkFile(input) {
+      const files = [...(input.files || [])];
+      if (!files.length) return;
+      document.getElementById("bulk-text").value = (await Promise.all(files.map(_readFileText))).join("\n");
+    }
+    async function submitBulkJobs() {
+      const raw_text = document.getElementById("bulk-text").value.trim();
+      if (!raw_text) return;
+      const res = await api("/api/jobs/bulk", { method: "POST", body: JSON.stringify({ raw_text, scheduled_date: currentDate() }) });
+      document.getElementById("bulk-modal").style.display = "none";
+      document.getElementById("bulk-text").value = "";
+      document.getElementById("bulk-file-input").value = "";
+      showAIResponse(res.summary);
+      await loadBoard();
+    }
     async function submitJobberImport() {
       const cFiles = [...(document.getElementById("jobber-clients-file").files || [])];
       const jFiles = [...(document.getElementById("jobber-jobs-file").files || [])];
       const totalFiles = cFiles.length + jFiles.length;
-      if (!totalFiles) {
-        alert("Please select at least one Jobber CSV file.");
-        return;
-      }
+      if (!totalFiles) { alert("Please select at least one Jobber CSV file."); return; }
       const btn = document.getElementById("jobber-import-btn");
       const prog = document.getElementById("import-progress");
       const progText = document.getElementById("import-progress-text");
       btn.disabled = true;
       btn.textContent = "Importing...";
       prog.style.display = "block";
-
-      let totalClients = 0;
-      let totalJobs = 0;
-      let totalDupes = 0;
-      let step = 0;
-
+      let totalClients = 0, totalJobs = 0, totalDupes = 0, step = 0;
       try {
         for (const f of cFiles) {
           step++;
-          progText.textContent = `⏳ Importing file ${step} of ${totalFiles} (${f.name})...`;
+          progText.textContent = `Importing file ${step} of ${totalFiles} (${f.name})...`;
           const text = await _readFileText(f);
           if (!text.trim()) continue;
-          const res = await api("/api/import/jobber", {
-            method: "POST",
-            body: JSON.stringify({ clients_csvs: [text], jobs_csvs: [] }),
-          });
+          const res = await api("/api/import/jobber", { method: "POST", body: JSON.stringify({ clients_csvs: [text], jobs_csvs: [] }) });
           totalClients += res.clients_imported || 0;
           totalDupes += res.skipped_duplicates || 0;
         }
         for (const f of jFiles) {
           step++;
-          progText.textContent = `⏳ Importing file ${step} of ${totalFiles} (${f.name})...`;
+          progText.textContent = `Importing file ${step} of ${totalFiles} (${f.name})...`;
           const text = await _readFileText(f);
           if (!text.trim()) continue;
-          const res = await api("/api/import/jobber", {
-            method: "POST",
-            body: JSON.stringify({ clients_csvs: [], jobs_csvs: [text] }),
-          });
+          const res = await api("/api/import/jobber", { method: "POST", body: JSON.stringify({ clients_csvs: [], jobs_csvs: [text] }) });
           totalJobs += res.jobs_imported || 0;
           totalDupes += res.skipped_duplicates || 0;
         }
         document.getElementById("jobber-clients-file").value = "";
         document.getElementById("jobber-jobs-file").value = "";
         document.getElementById("bulk-modal").style.display = "none";
-        const dupNote = totalDupes ? ` (disregarded ${totalDupes} duplicate file(s))` : "";
-        showAIResponse(`📂 Imported ${totalClients} client(s) and ${totalJobs} job(s) from ${totalFiles} file(s)${dupNote}.`);
+        const dupNote = totalDupes ? ` (skipped ${totalDupes} duplicate file(s))` : "";
+        showAIResponse(`Imported ${totalClients} client(s) and ${totalJobs} job(s) from ${totalFiles} file(s)${dupNote}.`);
         await loadBoard();
       } catch (e) {
         alert("Import failed on file " + step + ": " + e.message);
       } finally {
         btn.disabled = false;
-        btn.textContent = "📂 Import From Jobber";
+        btn.textContent = "Import From Jobber";
         prog.style.display = "none";
       }
     }
 
-    function fillFromSavedClient(cid) {
-      if (!cid || !boardData || !boardData.clients) return;
-      const c = boardData.clients.find(x => String(x.id) === String(cid));
-      if (!c) return;
-      document.getElementById("j-client").value = c.name || "";
-      document.getElementById("j-address").value = c.address || "";
-      if (c.zone) document.getElementById("j-zone").value = c.zone;
-      document.getElementById("j-building").value = c.building_type || "";
-      document.getElementById("j-access").value = c.access_code || "";
-      document.getElementById("j-present").value = c.client_present || "";
-      document.getElementById("j-dur").value = c.default_duration || 60;
-      document.getElementById("j-workers").value = c.default_workers || 3;
-      document.getElementById("j-vehicle").value = c.default_vehicle_type || "any";
-      document.getElementById("j-notes").value = c.notes || "";
-      const jt = c.default_job_type || "mowing";
-      const opts = [...document.getElementById("j-type").options].map(o => o.value);
-      if (opts.includes(jt)) {
-        document.getElementById("j-type").value = jt;
-      } else {
-        document.getElementById("j-type").value = "other";
-        document.getElementById("j-type-custom").value = jt;
-      }
-      toggleCustomJobType();
+    let _feedbackCache = [];
+    async function openFeedbackModal() {
+      document.getElementById("feedback-modal").style.display = "flex";
+      await loadFeedbackList();
     }
-
-    function openAddJob() {
-      const zSel = document.getElementById("j-zone");
-      const zones = (boardData && boardData.zones) ? boardData.zones : ["Central"];
-      zSel.innerHTML = zones.map(z => `<option value="${z}">${z}</option>`).join("") +
-        `<option value="__other__">+ Other (type new zone)...</option>`;
-      toggleCustomZone();
-      const cSel = document.getElementById("j-saved-client");
-      const clients = (boardData && boardData.clients) ? boardData.clients : [];
-      cSel.innerHTML = `<option value="">-- New Client --</option>` +
-        clients.map(c => `<option value="${c.id}">${c.name} (${c.zone})</option>`).join("");
-      document.getElementById("job-modal").style.display = "flex";
+    async function loadFeedbackList() {
+      const data = await api("/api/feedback");
+      _feedbackCache = data.items || [];
+      const list = document.getElementById("fb-list");
+      list.innerHTML = _feedbackCache.length ? _feedbackCache.map(f => `
+        <div style="padding:8px;border:1px solid var(--border);border-radius:7px;background:${f.status === "resolved" ? "#f8fafc" : "#fff"};font-size:0.8rem;opacity:${f.status === "resolved" ? "0.6" : "1"};">
+          <div style="display:flex;justify-content:space-between;gap:6px;align-items:center;">
+            <span><span class="badge">${f.category}</span> <strong>${f.author || "User"}</strong></span>
+            <div style="display:flex;gap:4px;">
+              ${f.github_issue_url ? `<a href="${f.github_issue_url}" target="_blank" style="font-size:0.74rem;">Issue</a>` : ""}
+              <button class="small" onclick="toggleFeedbackResolve(${f.id})">${f.status === "resolved" ? "Reopen" : "Mark Fixed"}</button>
+            </div>
+          </div>
+          <div style="margin-top:4px;">${f.message}</div>
+        </div>
+      `).join("") : `<div style="font-size:0.82rem;color:var(--muted);">No feedback submitted yet.</div>`;
     }
-    function closeAddJob() { document.getElementById("job-modal").style.display = "none"; }
-
-    function toggleCustomZone() {
-      const isOther = document.getElementById("j-zone").value === "__other__";
-      document.getElementById("j-zone-custom-wrap").style.display = isOther ? "flex" : "none";
-    }
-
-    function toggleCustomJobType() {
-      const isOther = document.getElementById("j-type").value === "other";
-      document.getElementById("j-type-custom-wrap").style.display = isOther ? "flex" : "none";
-    }
-
-    function applyTemplate(type, dur, workers, vehicle, equip) {
-      document.getElementById("j-type").value = type;
-      toggleCustomJobType();
-      document.getElementById("j-dur").value = dur;
-      document.getElementById("j-workers").value = workers;
-      document.getElementById("j-vehicle").value = vehicle;
-      document.getElementById("j-equip").value = equip;
-    }
-
-    async function submitAddJob(keepOpen = false) {
-      const winVal = document.getElementById("j-window").value;
-      const [ws, we] = winVal ? winVal.split("-").map(Number) : [null, null];
-      const selectedType = document.getElementById("j-type").value;
-      const customType = document.getElementById("j-type-custom").value.trim();
-      const jtype = selectedType === "other" ? (customType || "custom") : selectedType;
-      const selectedZone = document.getElementById("j-zone").value;
-      const customZone = document.getElementById("j-zone-custom").value.trim();
-      const zone = selectedZone === "__other__" ? (customZone || "Central") : selectedZone;
-
-      const payload = {
-        client_name: document.getElementById("j-client").value.trim() || "New Client",
-        address: document.getElementById("j-address").value.trim() || "TBD",
-        zone,
-        job_type: jtype,
-        duration_minutes: parseInt(document.getElementById("j-dur").value, 10) || 60,
-        required_workers: parseInt(document.getElementById("j-workers").value, 10) || 3,
-        required_vehicle_type: document.getElementById("j-vehicle").value,
-        required_equipment: document.getElementById("j-equip").value,
-        required_skill: selectedType === "other" ? "" : jtype,
-        window_start: ws,
-        window_end: we,
-        recurrence: document.getElementById("j-recurrence").value,
-        building_type: document.getElementById("j-building").value,
-        client_present: document.getElementById("j-present").value,
-        access_code: document.getElementById("j-access").value.trim(),
-        notes: document.getElementById("j-notes").value.trim(),
-        priority: document.getElementById("j-prio").value,
-        scheduled_date: currentDate(),
-      };
-      const res = await api("/api/jobs", {
+    async function submitFeedback() {
+      const message = document.getElementById("fb-msg").value.trim();
+      if (!message) return;
+      const res = await api("/api/feedback", {
         method: "POST",
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          category: document.getElementById("fb-cat").value,
+          author: document.getElementById("fb-author").value.trim(),
+          message,
+        }),
       });
-      showAIResponse("✅ " + res.summary);
-      if (keepOpen) {
-        document.getElementById("j-saved-client").value = "";
-        document.getElementById("j-client").value = "";
-        document.getElementById("j-address").value = "";
-        document.getElementById("j-access").value = "";
-        document.getElementById("j-notes").value = "";
-        document.getElementById("j-client").focus();
-      } else {
-        closeAddJob();
-      }
-      await loadBoard();
+      document.getElementById("fb-msg").value = "";
+      await loadFeedbackList();
+      if (res.github_issue_url) showAIResponse("Feedback submitted & synced to GitHub Issues.");
+    }
+    async function toggleFeedbackResolve(id) {
+      await api(`/api/feedback/${id}/resolve`, { method: "POST" });
+      await loadFeedbackList();
+    }
+    function copyAllOpenFeedback() {
+      const open = _feedbackCache.filter(f => f.status === "open");
+      if (!open.length) { alert("No open feedback items."); return; }
+      navigator.clipboard.writeText(open.map((f, i) => `${i + 1}. [${f.category}] (${f.author || "User"}): ${f.message}`).join("\n"));
+      alert("Copied open feedback.");
     }
 
+    // --- Rendering ---
     function renderJobCard(j, teams) {
-      const vBadge = j.required_vehicle_type !== "any"
-        ? `<span class="badge ${j.required_vehicle_type}">${j.required_vehicle_type}</span>`
-        : "";
+      const vBadge = j.required_vehicle_type !== "any" ? `<span class="badge ${j.required_vehicle_type}">${j.required_vehicle_type.replace("_", " ")}</span>` : "";
       const eqBadge = j.required_equipment ? `<span class="badge">${j.required_equipment}</span>` : "";
-      const winBadge = j.window_formatted ? `<span class="badge win">⏰ ${j.window_formatted}</span>` : "";
-      const recBadge = j.recurrence && j.recurrence !== "none" ? `<span class="badge">🔁 ${j.recurrence}</span>` : "";
+      const winBadge = j.window_formatted ? `<span class="badge win">${j.window_formatted}</span>` : "";
+      const recBadge = j.recurrence && j.recurrence !== "none" ? `<span class="badge">${j.recurrence}</span>` : "";
       const pBadge = j.priority !== "normal" ? `<span class="badge vip">${j.priority}</span>` : "";
-      const siteBits = [
-        j.building_type,
-        j.access_code ? `🔑 ${j.access_code}` : "",
-        j.client_present ? `👤 ${j.client_present}` : "",
-        j.notes,
-      ].filter(Boolean).join(" • ");
-      const teamOptions = teams.map(t =>
-        `<option value="${t.id}" ${j.assigned_team_id === t.id ? "selected" : ""}>${t.name}</option>`
-      ).join("");
+      const siteBits = [j.building_type, j.access_code ? `Access: ${j.access_code}` : "", j.client_present, j.notes].filter(Boolean).join(" • ");
+      const teamOptions = teams.map(t => `<option value="${t.id}" ${j.assigned_team_id === t.id ? "selected" : ""}>${t.name}</option>`).join("");
 
       return `
         <div class="job-card ${j.status}">
           <div class="job-top">
             <span>${j.client_name}</span>
-            <span>${j.start_formatted}${j.end_formatted ? " – " + j.end_formatted : ""}</span>
+            <span style="color:var(--muted);font-weight:600;">${j.start_formatted}${j.end_formatted ? " – " + j.end_formatted : ""}</span>
           </div>
-          <div class="job-meta">
-            ${j.address} • ${j.zone} • <strong>${j.job_type}</strong> (${j.duration_minutes}m)
-          </div>
+          <div class="job-meta">${j.address} • ${j.zone} • <strong>${j.job_type}</strong> (${j.duration_minutes}m)</div>
           ${siteBits ? `<div class="job-meta" style="color:var(--text);">${siteBits}</div>` : ""}
           <div>${vBadge}${eqBadge}${winBadge}${recBadge}${pBadge}</div>
           <div class="job-actions">
@@ -1605,11 +1564,11 @@
               ${teamOptions}
             </select>
             <div style="display:flex;gap:4px;">
-              <button class="small" title="Edit job details" onclick='openEditJobModal(${JSON.stringify(j)})'>✏️</button>
+              <button class="small" onclick='openEditJobModal(${JSON.stringify(j)})'>Edit</button>
               ${j.status !== "completed"
-                ? `<button class="small" onclick="updateJob(${j.id}, {status:'completed'})">✓ Done</button>`
+                ? `<button class="small" onclick="updateJob(${j.id}, {status:'completed'})">Done</button>`
                 : `<button class="small" onclick="updateJob(${j.id}, {status:'scheduled'})">Reopen</button>`}
-              <button class="small danger" title="Delete job" onclick="deleteJob(${j.id})">✕</button>
+              <button class="small danger" onclick="deleteJob(${j.id})">×</button>
             </div>
           </div>
         </div>
@@ -1618,6 +1577,7 @@
 
     async function loadBoard() {
       boardData = await api(`/api/board?target_date=${currentDate()}`);
+      document.getElementById("header-company").textContent = boardData.company_name || "";
       document.getElementById("undo-btn").disabled = !boardData.can_undo;
 
       if (boardData.needs_setup) {
@@ -1632,35 +1592,23 @@
       document.querySelector(".tabs-bar").style.display = "flex";
       document.getElementById("main-app").style.display = "block";
 
-      // Warnings (only show if there's an actual issue, otherwise keep clean!)
       const wBox = document.getElementById("warnings-box");
-      if (boardData.warnings.length === 0) {
-        wBox.innerHTML = "";
-      } else {
-        wBox.innerHTML = boardData.warnings
-          .map(w => `<div class="alert ${w.level}">${w.level === "critical" ? "🚨" : "⚠️"} ${w.message}</div>`)
-          .join("");
-      }
+      wBox.innerHTML = boardData.warnings.map(w => `<div class="alert ${w.level}">${w.message}</div>`).join("");
 
-      // Unassigned jobs
       const unassigned = boardData.jobs.filter(j => !j.assigned_team_id || j.status === "unassigned");
       const uPanel = document.getElementById("unassigned-panel");
-      if (unassigned.length > 0) {
+      if (unassigned.length) {
         uPanel.style.display = "block";
-        document.getElementById("unassigned-list").innerHTML = unassigned
-          .map(j => renderJobCard(j, boardData.teams))
-          .join("");
+        document.getElementById("unassigned-list").innerHTML = unassigned.map(j => renderJobCard(j, boardData.teams)).join("");
       } else {
         uPanel.style.display = "none";
       }
 
-      // Clean Schedule Grid (only active teams for today)
       const activeTeams = boardData.teams.filter(t => t.active);
       document.getElementById("teams-grid").innerHTML = activeTeams.map(t => {
         const teamJobs = boardData.jobs.filter(j => j.assigned_team_id === t.id);
         const activeCount = t.workers.filter(w => w.status === "active").length;
-        const vText = t.vehicle ? `${t.vehicle.vehicle_type === "truck" ? "🚚" : "🚐"} ${t.vehicle.name.split("(")[0].trim()}` : "❌ No Vehicle";
-
+        const vText = t.vehicle ? t.vehicle.name.split("(")[0].trim() : "No Vehicle";
         return `
           <div class="team-card">
             <div class="team-header">
@@ -1670,7 +1618,6 @@
               </div>
               <span class="badge">${teamJobs.length} jobs</span>
             </div>
-
             <div class="team-quick-controls">
               <span>Delay: <strong>${t.delay_minutes}m</strong></span>
               <div>
@@ -1678,20 +1625,18 @@
                 ${t.delay_minutes > 0 ? `<button class="small" onclick="setDelay(${t.id}, 0)">Clear</button>` : ""}
               </div>
             </div>
-
             <div class="jobs-list">
-              ${teamJobs.length ? teamJobs.map(j => renderJobCard(j, boardData.teams)).join("") : `<div style="color:var(--muted);font-size:0.84rem;">No jobs scheduled.</div>`}
+              ${teamJobs.length ? teamJobs.map(j => renderJobCard(j, boardData.teams)).join("") : `<div style="color:var(--muted);font-size:0.82rem;">No jobs scheduled.</div>`}
             </div>
           </div>
         `;
       }).join("");
 
-      // Crews & Vehicles Tab
-      const zones = boardData.zones && boardData.zones.length ? boardData.zones : ["Central"];
-      const zListEl = document.getElementById("zones-list");
-      if (zListEl) {
-        zListEl.innerHTML = zones.map(z => `<span class="worker-tag" style="cursor:default;">📍 ${z} <span style="cursor:pointer;margin-left:4px;color:var(--red);" title="Remove area" onclick='deleteZone(${JSON.stringify(z)})'>✕</span></span>`).join("");
-      }
+      const zones = boardData.zones && boardData.zones.length ? boardData.zones : ["Main Area"];
+      document.getElementById("zones-list").innerHTML = zones.map(z =>
+        `<span class="worker-tag" style="cursor:default;">${z} <span style="cursor:pointer;margin-left:5px;color:var(--red);" onclick='deleteZone(${JSON.stringify(z)})'>×</span></span>`
+      ).join("");
+
       if (boardData.settings) {
         document.getElementById("cfg-start").value = String(boardData.settings.work_start);
         document.getElementById("cfg-end").value = String(boardData.settings.work_end);
@@ -1699,24 +1644,24 @@
       }
 
       document.getElementById("crews-manage-grid").innerHTML = boardData.teams.map(t => `
-        <div class="team-card" style="${t.active ? "" : "opacity:0.6;background:#f9fafb;"}">
+        <div class="team-card" style="${t.active ? "" : "opacity:0.6;background:#f8fafc;"}">
           <div class="team-header">
             <div style="flex:1;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                 <h2 class="team-title">${t.name} ${t.active ? "" : "<small style='color:var(--muted);'>(Paused)</small>"}</h2>
                 <div style="display:flex;gap:4px;">
                   <button class="small" onclick="toggleTeamActive(${t.id}, ${!t.active})">${t.active ? "Pause" : "Activate"}</button>
-                  <button class="small danger" title="Delete team" onclick='deleteEntity("teams", ${t.id}, ${JSON.stringify(t.name)})'>✕</button>
+                  <button class="small danger" onclick='deleteEntity("teams", ${t.id}, ${JSON.stringify(t.name)})'>×</button>
                 </div>
               </div>
               <div class="team-sub" style="display:flex;flex-direction:column;gap:4px;margin-top:4px;">
                 <span>Morning Start:
-                  <select style="font-size:0.78rem;padding:2px 6px;border-radius:6px;border:1px solid var(--border);" onchange="setStartLocation(${t.id}, this.value)">
+                  <select style="font-size:0.76rem;padding:2px 6px;border-radius:5px;border:1px solid var(--border);" onchange="setStartLocation(${t.id}, this.value)">
                     ${zones.map(z => `<option value="${z}" ${t.home_zone === z ? "selected" : ""}>${z}</option>`).join("")}
                   </select>
                 </span>
                 <span>Vehicle:
-                  <select style="font-size:0.78rem;padding:2px 6px;border-radius:6px;border:1px solid var(--border);" onchange="setTeamVehicle(${t.id}, this.value)">
+                  <select style="font-size:0.76rem;padding:2px 6px;border-radius:5px;border:1px solid var(--border);" onchange="setTeamVehicle(${t.id}, this.value)">
                     <option value="">No Vehicle</option>
                     ${boardData.vehicles.filter(v => v.status === "available").map(v => `<option value="${v.id}" ${t.vehicle && t.vehicle.id === v.id ? "selected" : ""}>${v.name}</option>`).join("")}
                   </select>
@@ -1727,34 +1672,34 @@
           <div style="display:flex;flex-direction:column;gap:5px;">
             ${t.workers.map(w => `
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                <span class="worker-tag ${w.status === "sick" ? "sick" : ""}" title="Skills: ${w.skills} — Click to toggle Sick/Active" onclick='toggleWorker(${JSON.stringify(w)})'>
-                  ${w.can_drive ? "🚗 " : ""}${w.name}${w.availability ? ` <small>(⏰ ${w.availability})</small>` : ""}
+                <span class="worker-tag ${w.status === "sick" ? "sick" : ""}" onclick='toggleWorker(${JSON.stringify(w)})'>
+                  ${w.name}${w.can_drive ? " (Driver)" : ""}${w.availability ? ` • ${w.availability}` : ""}
                 </span>
                 <div style="display:flex;gap:4px;align-items:center;">
-                  <button class="small" title="Toggle Driver" onclick="toggleWorkerDriver(${w.id}, ${!w.can_drive})" style="${w.can_drive ? "background:#dbeafe;border-color:#93c5fd;" : "opacity:0.55;"}">🚗</button>
-                  <button class="small" title="Edit Skills: ${w.skills}" onclick='editWorkerSkills(${w.id}, ${JSON.stringify(w.skills)})'>🏷️</button>
+                  <button class="small" title="Toggle Driver" onclick="toggleWorkerDriver(${w.id}, ${!w.can_drive})" style="${w.can_drive ? "background:#dbeafe;border-color:#93c5fd;color:#1e40af;" : "opacity:0.6;"}">Driver</button>
+                  <button class="small" title="Skills: ${w.skills}" onclick='editWorkerSkills(${w.id}, ${JSON.stringify(w.skills)})'>Skills</button>
                   <select style="font-size:0.74rem;padding:2px 4px;border-radius:5px;border:1px solid var(--border);" onchange="moveWorkerTeam(${w.id}, this.value)">
                     <option value="0">Floater</option>
                     ${boardData.teams.map(ot => `<option value="${ot.id}" ${w.team_id === ot.id ? "selected" : ""}>${ot.name}</option>`).join("")}
                   </select>
-                  <button class="small danger" title="Delete worker" onclick='deleteEntity("workers", ${w.id}, ${JSON.stringify(w.name)})'>✕</button>
+                  <button class="small danger" onclick='deleteEntity("workers", ${w.id}, ${JSON.stringify(w.name)})'>×</button>
                 </div>
               </div>
             `).join("")}
           </div>
-          <div style="font-size:0.78rem;background:#f8faf8;border:1px solid var(--border);border-radius:8px;padding:8px;">
-            <strong>📦 Pack in ${t.vehicle ? t.vehicle.name.split("(")[0].trim() : "Vehicle"}:</strong><br/>
-            <span style="color:var(--muted);">${t.packing_list && t.packing_list.length ? t.packing_list.join(" • ") : "No jobs assigned today"}</span>
+          <div style="font-size:0.77rem;background:#f8fafc;border:1px solid var(--border);border-radius:7px;padding:8px;">
+            <strong>Loadout (${t.vehicle ? t.vehicle.name.split("(")[0].trim() : "No Vehicle"}):</strong><br/>
+            <span style="color:var(--muted);">${t.packing_list && t.packing_list.length ? t.packing_list.join(" • ") : "No jobs assigned"}</span>
           </div>
         </div>
       `).join("");
 
       document.getElementById("fleet-list").innerHTML = boardData.vehicles.map(v => `
         <div class="vehicle-pill ${v.status !== "available" ? "broken" : ""}">
-          <span>${v.vehicle_type === "truck" ? "🚚" : "🚐"} <strong>${v.name}</strong> (${v.capacity} seats) — ${v.team_name} • <em>${v.status}</em></span>
+          <span><strong>${v.name}</strong> (${v.vehicle_type.replace("_", " ")}, ${v.capacity} seats) — ${v.team_name} • <em>${v.status}</em></span>
           <div style="display:flex;gap:6px;">
             <button class="small" onclick="toggleVehicle(${v.id}, '${v.status}')">${v.status === "available" ? "Mark Down" : "Set Available"}</button>
-            <button class="small danger" title="Delete vehicle" onclick='deleteEntity("vehicles", ${v.id}, ${JSON.stringify(v.name)})'>✕</button>
+            <button class="small danger" onclick='deleteEntity("vehicles", ${v.id}, ${JSON.stringify(v.name)})'>×</button>
           </div>
         </div>
       `).join("");
@@ -1762,26 +1707,22 @@
       document.getElementById("floaters-list").innerHTML = boardData.floaters.length
         ? boardData.floaters.map(w => `
           <span class="worker-tag ${w.status === "sick" ? "sick" : ""}" onclick='toggleWorker(${JSON.stringify(w)})'>
-            ${w.can_drive ? "🚗 " : ""}${w.name}
-            <span style="margin-left:5px;color:var(--red);" title="Delete worker" onclick='event.stopPropagation(); deleteEntity("workers", ${w.id}, ${JSON.stringify(w.name)})'>✕</span>
+            ${w.name}${w.can_drive ? " (Driver)" : ""}
+            <span style="margin-left:5px;color:var(--red);" onclick='event.stopPropagation(); deleteEntity("workers", ${w.id}, ${JSON.stringify(w.name)})'>×</span>
           </span>`).join("")
-        : `<span style="font-size:0.82rem;color:var(--muted);">No unassigned floaters right now.</span>`;
+        : `<span style="font-size:0.82rem;color:var(--muted);">No unassigned floaters.</span>`;
 
       document.getElementById("logs-list").innerHTML = boardData.logs.map(l => `
         <div class="log-item"><strong>[${l.event_type}]</strong> ${l.description}</div>
       `).join("");
 
-      // Populate team dropdown for + Add Worker
       const nwTeam = document.getElementById("new-worker-team");
-      if (nwTeam) {
-        nwTeam.innerHTML = `<option value="0">Floater (No fixed team)</option>` +
-          boardData.teams.map(t => `<option value="${t.id}">${t.name}</option>`).join("");
-      }
+      nwTeam.innerHTML = `<option value="0">Floater (Unassigned)</option>` +
+        boardData.teams.map(t => `<option value="${t.id}">${t.name}</option>`).join("");
     }
 
-    // --- Setup Wizard & Quick Add Helpers ---
-    let setupInitialized = false;
-    let setupZones = [];
+    // --- Setup & Entity Helpers ---
+    let setupInitialized = false, setupZones = [];
     function initSetupWizard() {
       if (setupInitialized) return;
       setupInitialized = true;
@@ -1793,77 +1734,52 @@
       addSetupWorker("", "mowing,hedging", false);
       addSetupWorker("", "planting,pruning", true);
     }
-
     function renderSetupZones() {
-      const wrap = document.getElementById("setup-zones");
-      wrap.innerHTML = setupZones.map((z, i) => `
+      document.getElementById("setup-zones").innerHTML = setupZones.map((z, i) => `
         <span class="worker-tag" style="cursor:default;">
-          📍 ${z} ${setupZones.length > 1 ? `<span style="cursor:pointer;margin-left:4px;color:var(--red);" onclick="removeSetupZone(${i})">✕</span>` : ""}
+          ${z} ${setupZones.length > 1 ? `<span style="cursor:pointer;margin-left:5px;color:var(--red);" onclick="setupZones.splice(${i},1);renderSetupZones();">×</span>` : ""}
         </span>
       `).join("");
     }
-
     function addSetupZoneFromInput() {
       const inp = document.getElementById("setup-zone-input");
       const val = inp.value.trim();
-      if (!val) return;
-      if (!setupZones.includes(val)) setupZones.push(val);
+      if (val && !setupZones.includes(val)) setupZones.push(val);
       inp.value = "";
       renderSetupZones();
     }
-
-    function removeSetupZone(idx) {
-      setupZones.splice(idx, 1);
-      renderSetupZones();
-    }
-
     function addSetupVehicle(name = "", type = "truck", cap = 5) {
-      const wrap = document.getElementById("setup-vehicles");
       const row = document.createElement("div");
       row.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center;";
       row.innerHTML = `
-        <input class="sv-name" placeholder="Name (e.g. Truck 1, 16ft Trailer)" value="${name}" style="flex:1;min-width:160px;padding:7px;border:1px solid var(--border);border-radius:7px;" />
-        <select class="sv-type" onchange="this.nextElementSibling.style.display=this.value==='other'?'inline-block':'none';" style="padding:7px;border:1px solid var(--border);border-radius:7px;">
+        <input class="sv-name" placeholder="Name (e.g. Truck 1, 16ft Trailer)" value="${name}" style="flex:1;min-width:160px;padding:7px;border:1px solid var(--border-strong);border-radius:7px;" />
+        <select class="sv-type" onchange="this.nextElementSibling.style.display=this.value==='other'?'inline-block':'none';" style="padding:7px;border:1px solid var(--border-strong);border-radius:7px;">
           <option value="truck" ${type === "truck" ? "selected" : ""}>Truck</option>
           <option value="van" ${type === "van" ? "selected" : ""}>Van</option>
           <option value="truck_trailer" ${type === "truck_trailer" ? "selected" : ""}>Truck + Trailer</option>
           <option value="trailer" ${type === "trailer" ? "selected" : ""}>Trailer (Hitch-on)</option>
           <option value="dump_truck" ${type === "dump_truck" ? "selected" : ""}>Dump Truck</option>
-          <option value="other">Other (type your own)...</option>
+          <option value="other">Other...</option>
         </select>
-        <input class="sv-custom" placeholder="Custom type..." style="display:none;width:130px;padding:7px;border:1px solid var(--border);border-radius:7px;" />
+        <input class="sv-custom" placeholder="Custom type..." style="display:none;width:130px;padding:7px;border:1px solid var(--border-strong);border-radius:7px;" />
         <label style="font-size:0.82rem;color:var(--muted);display:flex;align-items:center;gap:4px;">Seats:
-          <input class="sv-cap" type="number" value="${cap}" min="0" max="10" style="width:65px;padding:7px;border:1px solid var(--border);border-radius:7px;" title="Passenger seats (0 for trailer)" />
+          <input class="sv-cap" type="number" value="${cap}" min="0" max="10" style="width:65px;padding:7px;border:1px solid var(--border-strong);border-radius:7px;" />
         </label>
-        <button class="small danger" onclick="this.parentElement.remove();">✕</button>
+        <button class="small danger" onclick="this.parentElement.remove();">×</button>
       `;
-      wrap.appendChild(row);
+      document.getElementById("setup-vehicles").appendChild(row);
     }
-
-    function addSetupTeam(name = "") {
-      const wrap = document.getElementById("setup-teams");
-      const row = document.createElement("div");
-      row.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center;";
-      row.innerHTML = `
-        <input class="st-name" placeholder="Team name (e.g. Team 1)" value="${name}" style="flex:1;min-width:160px;padding:7px;border:1px solid var(--border);border-radius:7px;" />
-        <button class="small danger" onclick="this.parentElement.remove();">✕</button>
-      `;
-      wrap.appendChild(row);
-    }
-
     function addSetupWorker(name = "", skills = "mowing,hedging", canDrive = false) {
-      const wrap = document.getElementById("setup-workers");
       const row = document.createElement("div");
       row.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center;";
       row.innerHTML = `
-        <input class="sw-name" placeholder="Worker full name" value="${name}" style="flex:1;min-width:160px;padding:7px;border:1px solid var(--border);border-radius:7px;" />
+        <input class="sw-name" placeholder="Worker full name" value="${name}" style="flex:1;min-width:160px;padding:7px;border:1px solid var(--border-strong);border-radius:7px;" />
         <label style="font-size:0.82rem;display:flex;align-items:center;gap:4px;"><input class="sw-drive" type="checkbox" ${canDrive ? "checked" : ""} /> Driver</label>
-        <input class="sw-skills" placeholder="Skills (mowing,hedging,tree_work)" value="${skills}" style="flex:1;min-width:160px;padding:7px;border:1px solid var(--border);border-radius:7px;" />
-        <button class="small danger" onclick="this.parentElement.remove()">✕</button>
+        <input class="sw-skills" placeholder="Skills (mowing,hedging,tree_work)" value="${skills}" style="flex:1;min-width:160px;padding:7px;border:1px solid var(--border-strong);border-radius:7px;" />
+        <button class="small danger" onclick="this.parentElement.remove()">×</button>
       `;
-      wrap.appendChild(row);
+      document.getElementById("setup-workers").appendChild(row);
     }
-
     async function submitCompanySetup() {
       const vehicles = [...document.querySelectorAll("#setup-vehicles > div")].map(r => {
         const selType = r.querySelector(".sv-type").value;
@@ -1884,39 +1800,28 @@
           can_drive: r.querySelector(".sw-drive").checked,
           skills: r.querySelector(".sw-skills").value.trim() || "mowing",
         }));
-
-      await api("/api/setup", {
-        method: "POST",
-        body: JSON.stringify({ zones: setupZones, vehicles, teams: [], workers }),
-      });
+      await api("/api/setup", { method: "POST", body: JSON.stringify({ zones: setupZones, vehicles, teams: [], workers }) });
       await loadBoard();
     }
-
     async function autoFormTeams() {
       const res = await api(`/api/teams/auto-form?target_date=${currentDate()}`, { method: "POST" });
-      showAIResponse("⚡ " + res.summary, !res.ok);
+      showAIResponse(res.summary, !res.ok);
       await loadBoard();
     }
-
     async function quickAddTeam() {
       const inp = document.getElementById("new-team-name");
       const name = inp.value.trim();
       if (!name) return;
-      const defaultZone = (boardData && boardData.zones && boardData.zones[0]) ? boardData.zones[0] : "Central";
-      await api("/api/teams", {
-        method: "POST",
-        body: JSON.stringify({ name, home_zone: defaultZone }),
-      });
+      const defaultZone = (boardData && boardData.zones && boardData.zones[0]) ? boardData.zones[0] : "Main Area";
+      await api("/api/teams", { method: "POST", body: JSON.stringify({ name, home_zone: defaultZone }) });
       inp.value = "";
       await loadBoard();
     }
-
     async function aiCleanupLocations() {
       const res = await api("/api/cleanup/locations", { method: "POST" });
-      showAIResponse("🧹 " + res.summary);
+      showAIResponse(res.summary);
       await loadBoard();
     }
-
     async function quickAddZone() {
       const inp = document.getElementById("new-zone-name");
       const name = inp.value.trim();
@@ -1925,25 +1830,21 @@
       inp.value = "";
       await loadBoard();
     }
-
     async function deleteEntity(kind, id, label) {
       if (!confirm(`Delete ${label}?`)) return;
       await api(`/api/${kind}/${id}`, { method: "DELETE" });
       await loadBoard();
     }
-
     async function deleteSavedClient(id, name) {
       if (!confirm(`Delete saved client ${name}?`)) return;
       await api(`/api/clients/${id}`, { method: "DELETE" });
       await loadBoard();
       renderPlanClients();
     }
-
     async function deleteZone(name) {
       await api(`/api/zones?name=${encodeURIComponent(name)}`, { method: "DELETE" });
       await loadBoard();
     }
-
     async function quickAddWorker() {
       const name = document.getElementById("new-worker-name").value.trim();
       if (!name) return;
@@ -1959,12 +1860,9 @@
       document.getElementById("new-worker-name").value = "";
       await loadBoard();
     }
-
     function toggleCustomVehType() {
-      const isOther = document.getElementById("new-veh-type").value === "other";
-      document.getElementById("new-veh-custom-type").style.display = isOther ? "inline-block" : "none";
+      document.getElementById("new-veh-custom-type").style.display = document.getElementById("new-veh-type").value === "other" ? "inline-block" : "none";
     }
-
     async function quickAddVehicle() {
       const name = document.getElementById("new-veh-name").value.trim();
       if (!name) return;
@@ -1984,74 +1882,32 @@
       await loadBoard();
     }
 
-    async function checkAuthAndInit() {
-      currentDate();
-      const cfg = await api("/api/auth/config");
-      if (cfg.password_required || cfg.gumroad_required) {
-        document.getElementById("logout-btn").style.display = "inline-block";
-      }
-      if (!cfg.authenticated) {
-        document.getElementById("email-wrap").style.display = cfg.email_required ? "flex" : "none";
-        document.getElementById("pw-wrap").style.display = cfg.password_required ? "flex" : "none";
-        document.getElementById("gum-wrap").style.display = cfg.gumroad_required ? "flex" : "none";
-        document.getElementById("auth-modal").style.display = "flex";
-        return;
-      }
-      await loadBoard();
-    }
-
-    async function verifyAuth() {
-      const email = document.getElementById("auth-email").value;
-      const password = document.getElementById("auth-pw").value;
-      const license_key = document.getElementById("auth-gum").value;
-      try {
-        await api("/api/auth/verify", {
-          method: "POST",
-          body: JSON.stringify({ email, password, license_key }),
-        });
-        document.getElementById("auth-modal").style.display = "none";
-        await loadBoard();
-      } catch (e) {
-        document.getElementById("auth-err").textContent = e.message;
-      }
-    }
-
-    function toggleForgotBox() {
-      const box = document.getElementById("forgot-box");
-      box.style.display = box.style.display === "none" ? "block" : "none";
-    }
-
-    async function submitRecoveryReset() {
-      const code = document.getElementById("recovery-code").value;
-      try {
-        const res = await api("/api/auth/reset-email", {
-          method: "POST",
-          body: JSON.stringify({ recovery_code: code }),
-        });
-        document.getElementById("auth-err").style.color = "var(--green-dark)";
-        document.getElementById("auth-err").textContent = res.message;
-        document.getElementById("forgot-box").style.display = "none";
-      } catch (e) {
-        document.getElementById("auth-err").style.color = "var(--red)";
-        document.getElementById("auth-err").textContent = e.message;
-      }
-    }
-
     let _initialBuild = null;
     async function checkForAppUpdate() {
       try {
         const res = await fetch("/api/health");
         if (!res.ok) return;
         const data = await res.json();
-        if (!_initialBuild) {
-          _initialBuild = data.build;
-        } else if (data.build && data.build !== _initialBuild) {
-          document.getElementById("update-banner").style.display = "flex";
-        }
+        if (!_initialBuild) _initialBuild = data.build;
+        else if (data.build && data.build !== _initialBuild) document.getElementById("update-banner").style.display = "flex";
       } catch (_) {}
     }
 
-    checkAuthAndInit();
+    async function initApp() {
+      currentDate();
+      const cfg = await api("/api/auth/config");
+      if (!cfg.authenticated) {
+        document.getElementById("auth-screen").style.display = "flex";
+        document.getElementById("app-shell").style.display = "none";
+        document.getElementById("reg-gum-wrap").style.display = cfg.gumroad_required ? "flex" : "none";
+        return;
+      }
+      document.getElementById("auth-screen").style.display = "none";
+      document.getElementById("app-shell").style.display = "block";
+      await loadBoard();
+    }
+
+    initApp();
     checkForAppUpdate();
     setInterval(checkForAppUpdate, 60000);
     window.addEventListener("focus", checkForAppUpdate);

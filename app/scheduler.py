@@ -14,11 +14,16 @@ DAILY_BREAK_BUFFER = 30 + 15 + 15  # Default 60m flex buffer
 EFFECTIVE_WORK_END = WORK_END - DAILY_BREAK_BUFFER  # Default 4:00 PM (960)
 
 
-def get_schedule_settings(db: Session) -> tuple[int, int, int, int]:
+def _sc(q, model, company_id: int | None):
+    return q.filter(model.company_id == company_id) if company_id is not None else q
+
+
+def get_schedule_settings(db: Session, company_id: int | None = None) -> tuple[int, int, int, int]:
     """Return (work_start, work_end, break_buffer, effective_work_end) from DB AppSetting or defaults."""
+    q = _sc(db.query(AppSetting), AppSetting, company_id)
     rows = {
         r.key: r.value
-        for r in db.query(AppSetting).filter(
+        for r in q.filter(
             AppSetting.key.in_(["work_start", "work_end", "break_buffer"])
         ).all()
     }
@@ -263,9 +268,9 @@ def can_team_do_job(team: Team, job: Job, db: Session | None = None, cand_start:
     return True, "OK"
 
 
-def capture_snapshot(db: Session, target_date: str | None = None) -> str:
+def capture_snapshot(db: Session, target_date: str | None = None, company_id: int | None = None) -> str:
     """Serialize current schedule & fleet state for 1-click Undo (excluding old completed history)."""
-    jobs_q = db.query(Job)
+    jobs_q = _sc(db.query(Job), Job, company_id)
     if target_date:
         jobs_q = jobs_q.filter((Job.scheduled_date == target_date) | (Job.status != "completed"))
     else:
@@ -273,15 +278,15 @@ def capture_snapshot(db: Session, target_date: str | None = None) -> str:
     snap = {
         "vehicles": [
             {"id": v.id, "status": v.status}
-            for v in db.query(Vehicle).all()
+            for v in _sc(db.query(Vehicle), Vehicle, company_id).all()
         ],
         "teams": [
             {"id": t.id, "vehicle_id": t.vehicle_id, "delay_minutes": t.delay_minutes, "active": t.active}
-            for t in db.query(Team).all()
+            for t in _sc(db.query(Team), Team, company_id).all()
         ],
         "workers": [
             {"id": w.id, "status": w.status, "team_id": w.team_id}
-            for w in db.query(Worker).all()
+            for w in _sc(db.query(Worker), Worker, company_id).all()
         ],
         "jobs": [
             {
@@ -297,31 +302,31 @@ def capture_snapshot(db: Session, target_date: str | None = None) -> str:
     return json.dumps(snap)
 
 
-def undo_last_change(db: Session) -> dict:
+def undo_last_change(db: Session, company_id: int | None = None) -> dict:
     """Restore the most recent schedule snapshot stored in EventLog."""
-    logs = db.query(EventLog).order_by(EventLog.id.desc()).all()
+    logs = _sc(db.query(EventLog), EventLog, company_id).order_by(EventLog.id.desc()).all()
     target_log = next((l for l in logs if l.details and l.details.startswith("{")), None)
     if not target_log:
         return {"ok": False, "summary": "Nothing to undo."}
 
     snap = json.loads(target_log.details)
     for v_data in snap.get("vehicles", []):
-        v = db.query(Vehicle).filter(Vehicle.id == v_data["id"]).first()
+        v = _sc(db.query(Vehicle), Vehicle, company_id).filter(Vehicle.id == v_data["id"]).first()
         if v:
             v.status = v_data["status"]
     for t_data in snap.get("teams", []):
-        t = db.query(Team).filter(Team.id == t_data["id"]).first()
+        t = _sc(db.query(Team), Team, company_id).filter(Team.id == t_data["id"]).first()
         if t:
             t.vehicle_id = t_data["vehicle_id"]
             t.delay_minutes = t_data["delay_minutes"]
             t.active = t_data["active"]
     for w_data in snap.get("workers", []):
-        w = db.query(Worker).filter(Worker.id == w_data["id"]).first()
+        w = _sc(db.query(Worker), Worker, company_id).filter(Worker.id == w_data["id"]).first()
         if w:
             w.status = w_data["status"]
             w.team_id = w_data["team_id"]
     for j_data in snap.get("jobs", []):
-        j = db.query(Job).filter(Job.id == j_data["id"]).first()
+        j = _sc(db.query(Job), Job, company_id).filter(Job.id == j_data["id"]).first()
         if j:
             j.scheduled_date = j_data["scheduled_date"]
             j.start_minute = j_data["start_minute"]
@@ -330,7 +335,7 @@ def undo_last_change(db: Session) -> dict:
 
     undone_desc = target_log.description
     db.delete(target_log)
-    db.add(EventLog(event_type="undo", description=f"Undid: {undone_desc}", details=""))
+    db.add(EventLog(company_id=company_id, event_type="undo", description=f"Undid: {undone_desc}", details=""))
     db.commit()
     return {"ok": True, "summary": f"Undid last change: {undone_desc}"}
 
@@ -428,11 +433,11 @@ def _cascade_team_times(db: Session, team: Team, target_date: str, optimize_rout
     return cursor
 
 
-def get_warnings(db: Session, target_date: str) -> list[dict]:
+def get_warnings(db: Session, target_date: str, company_id: int | None = None) -> list[dict]:
     """Return actionable alerts for missing drivers, seat capacity, vehicle issues, windows, overtime, and unassigned jobs."""
     warnings: list[dict] = []
-    work_start, work_end, break_buf, eff_end = get_schedule_settings(db)
-    teams = db.query(Team).filter(Team.active.is_(True)).all()
+    work_start, work_end, break_buf, eff_end = get_schedule_settings(db, company_id=company_id)
+    teams = _sc(db.query(Team), Team, company_id).filter(Team.active.is_(True)).all()
 
     for team in teams:
         workers = active_workers(team)
@@ -491,7 +496,7 @@ def get_warnings(db: Session, target_date: str) -> list[dict]:
                     "message": f"{team.name} finishes jobs at {fmt_time(end_min)} — only {left}m left before {fmt_time(work_end)} (needs {break_buf}m for 30m lunch + two 15m breaks).",
                 })
 
-    jobs = db.query(Job).filter(Job.scheduled_date == target_date).all()
+    jobs = _sc(db.query(Job), Job, company_id).filter(Job.scheduled_date == target_date).all()
     for job in jobs:
         if job.status == "unassigned" or job.assigned_team_id is None:
             warnings.append({
@@ -517,13 +522,13 @@ def get_warnings(db: Session, target_date: str) -> list[dict]:
     return warnings
 
 
-def rebalance_schedule(db: Session, target_date: str, reason: str = "Manual rebalance", snap: str | None = None) -> dict:
+def rebalance_schedule(db: Session, target_date: str, reason: str = "Manual rebalance", snap: str | None = None, company_id: int | None = None) -> dict:
     """Re-evaluate non-completed jobs for target_date respecting crew, vehicle, equipment, skills, and time windows."""
     if snap is None:
-        snap = capture_snapshot(db)
+        snap = capture_snapshot(db, target_date=target_date, company_id=company_id)
 
-    teams = db.query(Team).filter(Team.active.is_(True)).all()
-    jobs = db.query(Job).filter(Job.scheduled_date == target_date).all()
+    teams = _sc(db.query(Team), Team, company_id).filter(Team.active.is_(True)).all()
+    jobs = _sc(db.query(Job), Job, company_id).filter(Job.scheduled_date == target_date).all()
 
     moved: list[str] = []
     still_unassigned: list[str] = []
@@ -556,7 +561,7 @@ def rebalance_schedule(db: Session, target_date: str, reason: str = "Manual reba
         team_last_zone[team.id] = team_jobs[-1].zone if team_jobs else team.home_zone
 
     unassigned_jobs = [
-        j for j in db.query(Job).filter(Job.scheduled_date == target_date).all()
+        j for j in _sc(db.query(Job), Job, company_id).filter(Job.scheduled_date == target_date).all()
         if j.status == "unassigned" or j.assigned_team_id is None
     ]
     unassigned_jobs.sort(
@@ -568,7 +573,7 @@ def rebalance_schedule(db: Session, target_date: str, reason: str = "Manual reba
         )
     )
 
-    work_start, _, _, eff_end = get_schedule_settings(db)
+    work_start, _, _, eff_end = get_schedule_settings(db, company_id=company_id)
     for job in unassigned_jobs:
         best_team: Team | None = None
         best_score = float("inf")
@@ -619,21 +624,21 @@ def rebalance_schedule(db: Session, target_date: str, reason: str = "Manual reba
     if still_unassigned:
         summary += f" Could not place: {', '.join(still_unassigned)}."
 
-    db.add(EventLog(event_type="rebalance", description=f"{reason}: {summary}", details=snap))
+    db.add(EventLog(company_id=company_id, event_type="rebalance", description=f"{reason}: {summary}", details=snap))
     db.commit()
 
     return {
         "moved": moved,
         "unassigned": still_unassigned,
         "summary": summary,
-        "warnings": get_warnings(db, target_date),
+        "warnings": get_warnings(db, target_date, company_id=company_id),
     }
 
 
-def handle_sick_call(db: Session, worker_id: int, target_date: str) -> dict:
+def handle_sick_call(db: Session, worker_id: int, target_date: str, company_id: int | None = None) -> dict:
     """Mark a worker sick, pull in a floater or nearby spare worker if realistic, and rebalance affected jobs."""
-    snap = capture_snapshot(db)
-    worker = db.query(Worker).filter(Worker.id == worker_id).first()
+    snap = capture_snapshot(db, target_date=target_date, company_id=company_id)
+    worker = _sc(db.query(Worker), Worker, company_id).filter(Worker.id == worker_id).first()
     if not worker:
         raise ValueError("Worker not found")
 
@@ -644,7 +649,7 @@ def handle_sick_call(db: Session, worker_id: int, target_date: str) -> dict:
     if affected_team:
         needs_driver = not has_driver(affected_team)
         floaters = (
-            db.query(Worker)
+            _sc(db.query(Worker), Worker, company_id)
             .filter(Worker.team_id.is_(None), Worker.status == "active")
             .all()
         )
@@ -659,9 +664,8 @@ def handle_sick_call(db: Session, worker_id: int, target_date: str) -> dict:
             chosen_floater.team_id = affected_team.id
             actions.append(f"Assigned backup floater {chosen_floater.name} to {affected_team.name}.")
         else:
-            # Only borrow from a NEARBY team (<= 20 min) if that donor team keeps enough hands & a driver
             aff_coords = _zone_coords(db, affected_team.home_zone)
-            other_teams = db.query(Team).filter(Team.active.is_(True), Team.id != affected_team.id).all()
+            other_teams = _sc(db.query(Team), Team, company_id).filter(Team.active.is_(True), Team.id != affected_team.id).all()
             for donor in other_teams:
                 donor_coords = _zone_coords(db, donor.home_zone)
                 if travel_minutes(affected_team.home_zone, donor.home_zone, aff_coords, donor_coords) > 20:
@@ -685,7 +689,7 @@ def handle_sick_call(db: Session, worker_id: int, target_date: str) -> dict:
                     break
 
     db.flush()
-    rebal = rebalance_schedule(db, target_date, reason=f"Sick call ({worker.name})", snap=snap)
+    rebal = rebalance_schedule(db, target_date, reason=f"Sick call ({worker.name})", snap=snap, company_id=company_id)
     actions.extend(rebal["moved"])
 
     return {
@@ -695,10 +699,10 @@ def handle_sick_call(db: Session, worker_id: int, target_date: str) -> dict:
     }
 
 
-def handle_team_delay(db: Session, team_id: int, delay_minutes: int, target_date: str) -> dict:
+def handle_team_delay(db: Session, team_id: int, delay_minutes: int, target_date: str, company_id: int | None = None) -> dict:
     """Apply a delay to a team, cascade times, and offload overtime jobs if another team has capacity."""
-    snap = capture_snapshot(db)
-    team = db.query(Team).filter(Team.id == team_id).first()
+    snap = capture_snapshot(db, target_date=target_date, company_id=company_id)
+    team = _sc(db.query(Team), Team, company_id).filter(Team.id == team_id).first()
     if not team:
         raise ValueError("Team not found")
 
@@ -707,7 +711,7 @@ def handle_team_delay(db: Session, team_id: int, delay_minutes: int, target_date
     actions = [f"Set {team.name} delay to {team.delay_minutes} min."]
 
     team_jobs = (
-        db.query(Job)
+        _sc(db.query(Job), Job, company_id)
         .filter(
             Job.assigned_team_id == team.id,
             Job.scheduled_date == target_date,
@@ -716,7 +720,7 @@ def handle_team_delay(db: Session, team_id: int, delay_minutes: int, target_date
         .order_by(Job.start_minute.asc())
         .all()
     )
-    _, _, _, eff_end = get_schedule_settings(db)
+    _, _, _, eff_end = get_schedule_settings(db, company_id=company_id)
     overflow_jobs = [
         j for j in team_jobs
         if j.start_minute is not None and (j.start_minute + j.duration_minutes) > eff_end
@@ -729,23 +733,23 @@ def handle_team_delay(db: Session, team_id: int, delay_minutes: int, target_date
             oj.start_minute = None
             actions.append(f"{oj.client_name} pushed past {fmt_time(eff_end)} (no room for breaks) — checking other teams.")
         db.flush()
-        rebal = rebalance_schedule(db, target_date, reason=f"Delay overflow ({team.name} +{delay_minutes}m)", snap=snap)
+        rebal = rebalance_schedule(db, target_date, reason=f"Delay overflow ({team.name} +{delay_minutes}m)", snap=snap, company_id=company_id)
         actions.extend(rebal["moved"])
     else:
-        db.add(EventLog(event_type="delay", description=" ".join(actions), details=snap))
+        db.add(EventLog(company_id=company_id, event_type="delay", description=" ".join(actions), details=snap))
         db.commit()
 
     return {
         "actions": actions,
         "summary": " ".join(actions),
-        "warnings": get_warnings(db, target_date),
+        "warnings": get_warnings(db, target_date, company_id=company_id),
     }
 
 
-def handle_vehicle_issue(db: Session, vehicle_id: int, target_date: str, status: str = "maintenance") -> dict:
+def handle_vehicle_issue(db: Session, vehicle_id: int, target_date: str, status: str = "maintenance", company_id: int | None = None) -> dict:
     """Mark a vehicle unavailable, swap in a spare if possible, and rebalance incompatible jobs."""
-    snap = capture_snapshot(db)
-    vehicle = db.query(Vehicle).filter(Vehicle.id == vehicle_id).first()
+    snap = capture_snapshot(db, target_date=target_date, company_id=company_id)
+    vehicle = _sc(db.query(Vehicle), Vehicle, company_id).filter(Vehicle.id == vehicle_id).first()
     if not vehicle:
         raise ValueError("Vehicle not found")
 
@@ -754,7 +758,7 @@ def handle_vehicle_issue(db: Session, vehicle_id: int, target_date: str, status:
 
     affected_team = vehicle.team
     if affected_team and status != "available":
-        all_vehicles = db.query(Vehicle).filter(Vehicle.status == "available").all()
+        all_vehicles = _sc(db.query(Vehicle), Vehicle, company_id).filter(Vehicle.status == "available").all()
         spare_vehicles = [v for v in all_vehicles if v.team is None]
         spare = next((v for v in spare_vehicles if v.vehicle_type == vehicle.vehicle_type), None)
         if not spare and spare_vehicles:
@@ -768,7 +772,7 @@ def handle_vehicle_issue(db: Session, vehicle_id: int, target_date: str, status:
             actions.append(f"No spare vehicle available for {affected_team.name}.")
 
     db.flush()
-    rebal = rebalance_schedule(db, target_date, reason=f"Vehicle update ({vehicle.name} -> {status})", snap=snap)
+    rebal = rebalance_schedule(db, target_date, reason=f"Vehicle update ({vehicle.name} -> {status})", snap=snap, company_id=company_id)
     actions.extend(rebal["moved"])
 
     return {
@@ -785,10 +789,11 @@ def handle_vehicle_restriction(
     remove_equipment: list[str] | None = None,
     restrict_tag: str = "no_wheeled",
     reason: str = "Tailgate / cargo restriction",
+    company_id: int | None = None,
 ) -> dict:
     """Keep a vehicle driving for light/hand-tool jobs while removing unsafe equipment/wheeled cargo and reassigning affected jobs."""
-    snap = capture_snapshot(db)
-    vehicle = db.query(Vehicle).filter(Vehicle.id == vehicle_id).first()
+    snap = capture_snapshot(db, target_date=target_date, company_id=company_id)
+    vehicle = _sc(db.query(Vehicle), Vehicle, company_id).filter(Vehicle.id == vehicle_id).first()
     if not vehicle:
         raise ValueError("Vehicle not found")
 
@@ -799,7 +804,7 @@ def handle_vehicle_restriction(
     vehicle.equipment = ",".join(current_eq)
 
     db.flush()
-    rebal = rebalance_schedule(db, target_date, reason=f"{vehicle.name} restricted ({reason})", snap=snap)
+    rebal = rebalance_schedule(db, target_date, reason=f"{vehicle.name} restricted ({reason})", snap=snap, company_id=company_id)
     summary = f"Restricted {vehicle.name} ({reason}; kept active for non-wheeled jobs). {rebal['summary']}"
     return {
         "actions": [summary],
@@ -808,14 +813,14 @@ def handle_vehicle_restriction(
     }
 
 
-def handle_rain_out(db: Session, from_date: str, to_date: str | None = None) -> dict:
+def handle_rain_out(db: Session, from_date: str, to_date: str | None = None, company_id: int | None = None) -> dict:
     """Move all non-completed jobs from from_date to to_date (default: next day) and rebalance."""
-    snap = capture_snapshot(db)
+    snap = capture_snapshot(db, target_date=from_date, company_id=company_id)
     if not to_date:
         to_date = (date.fromisoformat(from_date) + timedelta(days=1)).isoformat()
 
     jobs = (
-        db.query(Job)
+        _sc(db.query(Job), Job, company_id)
         .filter(Job.scheduled_date == from_date, Job.status != "completed")
         .all()
     )
@@ -828,11 +833,11 @@ def handle_rain_out(db: Session, from_date: str, to_date: str | None = None) -> 
         if j.status == "delayed":
             j.status = "scheduled"
 
-    for t in db.query(Team).all():
+    for t in _sc(db.query(Team), Team, company_id).all():
         t.delay_minutes = 0
 
     db.flush()
-    rebal = rebalance_schedule(db, to_date, reason=f"Rain-out ({from_date} -> {to_date})", snap=snap)
+    rebal = rebalance_schedule(db, to_date, reason=f"Rain-out ({from_date} -> {to_date})", snap=snap, company_id=company_id)
     return {
         "ok": True,
         "moved_count": len(jobs),
@@ -850,9 +855,9 @@ def _add_months(d: date, months: int) -> date:
     return date(year, month, day)
 
 
-def create_job_with_recurrence(db: Session, job_data: dict) -> dict:
+def create_job_with_recurrence(db: Session, job_data: dict, company_id: int | None = None) -> dict:
     """Create a job and, if recurrence is set, generate upcoming occurrences and auto-schedule them."""
-    snap = capture_snapshot(db)
+    snap = capture_snapshot(db, target_date=job_data["scheduled_date"], company_id=company_id)
     base_date = date.fromisoformat(job_data["scheduled_date"])
     rec = (job_data.get("recurrence") or "none").lower()
 
@@ -868,16 +873,16 @@ def create_job_with_recurrence(db: Session, job_data: dict) -> dict:
 
     first_job = None
     for d_str in dates:
-        j = Job(**{**job_data, "scheduled_date": d_str, "status": "unassigned"})
+        j = Job(**{**job_data, "company_id": company_id, "scheduled_date": d_str, "status": "unassigned"})
         db.add(j)
         db.flush()
         if first_job is None:
             first_job = j
 
     db.commit()
-    res = rebalance_schedule(db, dates[0], reason=f"New job ({job_data['client_name']})", snap=snap)
+    res = rebalance_schedule(db, dates[0], reason=f"New job ({job_data['client_name']})", snap=snap, company_id=company_id)
     for future_d in dates[1:]:
-        rebalance_schedule(db, future_d, reason=f"Recurring ({rec}) {job_data['client_name']}", snap="")
+        rebalance_schedule(db, future_d, reason=f"Recurring ({rec}) {job_data['client_name']}", snap="", company_id=company_id)
 
     return {
         "job_id": first_job.id if first_job else None,
@@ -887,7 +892,7 @@ def create_job_with_recurrence(db: Session, job_data: dict) -> dict:
     }
 
 
-def auto_form_daily_teams(db: Session, target_date: str) -> dict:
+def auto_form_daily_teams(db: Session, target_date: str, company_id: int | None = None) -> dict:
     """
     Dynamically determine how many teams to run today based on:
     - Today's scheduled jobs (workload + required vehicle types)
@@ -895,12 +900,12 @@ def auto_form_daily_teams(db: Session, target_date: str) -> dict:
     - Active drivers (can_drive=True) and active workers
     Activates Team 1..K (creating extra teams if needed) and deactivates unused teams for the day.
     """
-    snap = capture_snapshot(db)
+    snap = capture_snapshot(db, target_date=target_date, company_id=company_id)
     avail_vehicles = [
-        v for v in db.query(Vehicle).filter(Vehicle.status == "available").order_by(Vehicle.id.asc()).all()
+        v for v in _sc(db.query(Vehicle), Vehicle, company_id).filter(Vehicle.status == "available").order_by(Vehicle.id.asc()).all()
         if (v.capacity or 0) > 0
     ]
-    active_pool = db.query(Worker).filter(Worker.status == "active").order_by(Worker.id.asc()).all()
+    active_pool = _sc(db.query(Worker), Worker, company_id).filter(Worker.status == "active").order_by(Worker.id.asc()).all()
     drivers = [w for w in active_pool if w.can_drive]
     non_drivers = [w for w in active_pool if not w.can_drive]
 
@@ -908,20 +913,17 @@ def auto_form_daily_teams(db: Session, target_date: str) -> dict:
         return {"ok": False, "summary": "Need at least 1 available passenger vehicle and 1 active driver."}
 
     max_teams = min(len(avail_vehicles), len(drivers))
-    jobs_today = db.query(Job).filter(Job.scheduled_date == target_date, Job.status != "completed").all()
+    jobs_today = _sc(db.query(Job), Job, company_id).filter(Job.scheduled_date == target_date, Job.status != "completed").all()
 
     if jobs_today:
         total_mins = sum(j.duration_minutes + 15 for j in jobs_today)
-        # Target ~360-400 min of work per team (leaving room for 60m breaks)
         needed_by_time = max(1, math.ceil(total_mins / 380))
-        # Ensure we have at least enough teams for distinct required vehicle types if available
         req_types = {j.required_vehicle_type for j in jobs_today if j.required_vehicle_type and j.required_vehicle_type != "any"}
         k = max(needed_by_time, min(len(req_types), max_teams))
         k = max(1, min(k, max_teams))
     else:
         k = max_teams
 
-    # Prioritize vehicles matching today's job vehicle requirements
     req_v_types = [j.required_vehicle_type for j in jobs_today if j.required_vehicle_type != "any"]
     chosen_vehicles: list[Vehicle] = []
     remaining_v = list(avail_vehicles)
@@ -935,16 +937,15 @@ def auto_form_daily_teams(db: Session, target_date: str) -> dict:
     while len(chosen_vehicles) < k and remaining_v:
         chosen_vehicles.append(remaining_v.pop(0))
 
-    # Ensure at least k Team rows exist
-    all_teams = db.query(Team).order_by(Team.id.asc()).all()
-    default_zone = (db.query(Zone).order_by(Zone.id.asc()).first().name if db.query(Zone).first() else "Central")
+    all_teams = _sc(db.query(Team), Team, company_id).order_by(Team.id.asc()).all()
+    first_z = _sc(db.query(Zone), Zone, company_id).order_by(Zone.id.asc()).first()
+    default_zone = first_z.name if first_z else "Central"
     while len(all_teams) < k:
-        new_t = Team(name=f"Team {len(all_teams) + 1}", home_zone=default_zone, delay_minutes=0, active=True)
+        new_t = Team(company_id=company_id, name=f"Team {len(all_teams) + 1}", home_zone=default_zone, delay_minutes=0, active=True)
         db.add(new_t)
         db.flush()
         all_teams.append(new_t)
 
-    # Clear all active worker assignments and vehicle links first
     for w in active_pool:
         w.team_id = None
     for idx, t in enumerate(all_teams):
@@ -959,14 +960,12 @@ def auto_form_daily_teams(db: Session, target_date: str) -> dict:
     active_teams = all_teams[:k]
     team_counts: dict[int, int] = {t.id: 0 for t in active_teams}
 
-    # Give every active team 1 driver first
     for t in active_teams:
         if drivers:
             d = drivers.pop(0)
             d.team_id = t.id
             team_counts[t.id] += 1
 
-    # Distribute remaining workers evenly up to each vehicle's seat capacity
     remaining = drivers + non_drivers
     while remaining:
         progressed = False
@@ -983,7 +982,7 @@ def auto_form_daily_teams(db: Session, target_date: str) -> dict:
             break
 
     db.flush()
-    rebal = rebalance_schedule(db, target_date, reason=f"Auto-formed {k} daily team(s)", snap=snap)
+    rebal = rebalance_schedule(db, target_date, reason=f"Auto-formed {k} daily team(s)", snap=snap, company_id=company_id)
     return {
         "ok": True,
         "team_count": k,

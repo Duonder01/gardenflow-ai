@@ -3,33 +3,39 @@ from sqlalchemy.orm import Session
 from app.models import EventLog, Job, Team, Vehicle, Worker, Zone
 
 
-def seed_demo_data(db: Session, target_date: str | None = None) -> None:
-    """Populate realistic 18-worker gardening company data if the DB is empty."""
-    if db.query(Team).count() > 0:
+def seed_demo_data(db: Session, target_date: str | None = None, company_id: int | None = None) -> None:
+    """Populate realistic 18-worker landscaping company data if the company has no teams."""
+    q = db.query(Team)
+    if company_id is not None:
+        q = q.filter(Team.company_id == company_id)
+    if q.count() > 0:
         return
 
     today = target_date or date.today().isoformat()
 
     for zname in ["Central", "Oakwood", "Riverside", "Maple Grove", "Downtown"]:
-        if not db.query(Zone).filter(Zone.name == zname).first():
-            db.add(Zone(name=zname))
+        zq = db.query(Zone).filter(Zone.name == zname)
+        if company_id is not None:
+            zq = zq.filter(Zone.company_id == company_id)
+        if not zq.first():
+            db.add(Zone(company_id=company_id, name=zname))
     db.flush()
 
     vehicles = [
-        Vehicle(name="Truck 1 (F-250 + Trailer)", vehicle_type="truck", capacity=5, equipment="mower_trailer,hedgers", status="available"),
-        Vehicle(name="Truck 2 (F-250 + Trailer)", vehicle_type="truck", capacity=5, equipment="mower_trailer,blower", status="available"),
-        Vehicle(name="Truck 3 (Dump Truck)", vehicle_type="truck", capacity=5, equipment="chipper,chainsaw,trailer", status="available"),
-        Vehicle(name="Van 1 (Sprinter)", vehicle_type="van", capacity=5, equipment="hand_tools,pruners,edgers", status="available"),
-        Vehicle(name="Truck 4 (Spare Pickup)", vehicle_type="truck", capacity=4, equipment="standard,mower_trailer", status="available"),
+        Vehicle(company_id=company_id, name="Truck 1 (F-250 + Trailer)", vehicle_type="truck", capacity=5, equipment="mower_trailer,hedgers", status="available"),
+        Vehicle(company_id=company_id, name="Truck 2 (F-250 + Trailer)", vehicle_type="truck", capacity=5, equipment="mower_trailer,blower", status="available"),
+        Vehicle(company_id=company_id, name="Truck 3 (Dump Truck)", vehicle_type="truck", capacity=5, equipment="chipper,chainsaw,trailer", status="available"),
+        Vehicle(company_id=company_id, name="Van 1 (Sprinter)", vehicle_type="van", capacity=5, equipment="hand_tools,pruners,edgers", status="available"),
+        Vehicle(company_id=company_id, name="Truck 4 (Spare Pickup)", vehicle_type="truck", capacity=4, equipment="standard,mower_trailer", status="available"),
     ]
     db.add_all(vehicles)
     db.flush()
 
     teams = [
-        Team(name="Team Alpha", home_zone="Oakwood", vehicle_id=vehicles[0].id, delay_minutes=0, active=True),
-        Team(name="Team Bravo", home_zone="Riverside", vehicle_id=vehicles[1].id, delay_minutes=0, active=True),
-        Team(name="Team Charlie", home_zone="Maple Grove", vehicle_id=vehicles[2].id, delay_minutes=0, active=True),
-        Team(name="Team Delta", home_zone="Downtown", vehicle_id=vehicles[3].id, delay_minutes=0, active=True),
+        Team(company_id=company_id, name="Team Alpha", home_zone="Oakwood", vehicle_id=vehicles[0].id, delay_minutes=0, active=True),
+        Team(company_id=company_id, name="Team Bravo", home_zone="Riverside", vehicle_id=vehicles[1].id, delay_minutes=0, active=True),
+        Team(company_id=company_id, name="Team Charlie", home_zone="Maple Grove", vehicle_id=vehicles[2].id, delay_minutes=0, active=True),
+        Team(company_id=company_id, name="Team Delta", home_zone="Downtown", vehicle_id=vehicles[3].id, delay_minutes=0, active=True),
     ]
     db.add_all(teams)
     db.flush()
@@ -60,7 +66,7 @@ def seed_demo_data(db: Session, target_date: str | None = None) -> None:
         ("Mateo Ruiz", "mowing,hedging,pruning,tree_work", True, None),
     ]
     for name, skills, can_drive, team_id in workers_data:
-        db.add(Worker(name=name, skills=skills, can_drive=can_drive, status="active", team_id=team_id))
+        db.add(Worker(company_id=company_id, name=name, skills=skills, can_drive=can_drive, status="active", team_id=team_id))
 
     # (client, addr, zone, jtype, dur, req_w, req_v, req_eq, req_sk, w_start, w_end, prio, start, tid, st, notes)
     jobs_data = [
@@ -83,6 +89,7 @@ def seed_demo_data(db: Session, target_date: str | None = None) -> None:
     for client, addr, zone, jtype, dur, req_w, req_v, req_eq, req_sk, ws, we, prio, start, tid, st, notes in jobs_data:
         db.add(
             Job(
+                company_id=company_id,
                 client_name=client,
                 address=addr,
                 zone=zone,
@@ -105,8 +112,9 @@ def seed_demo_data(db: Session, target_date: str | None = None) -> None:
 
     db.add(
         EventLog(
+            company_id=company_id,
             event_type="seed",
-            description=f"Initialized schedule for {today} with 18 workers, 4 teams, 5 vehicles, and 12 jobs.",
+            description=f"Initialized sample schedule for {today} with 18 workers, 4 teams, 5 vehicles, and 12 jobs.",
         )
     )
     db.commit()

@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import csv
 import hashlib
 import hmac
+import io
+import json
 import os
+import re
 import secrets
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
 
@@ -15,11 +19,24 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.ai_dispatch import process_dispatch_command
-from app.database import Base, engine, ensure_schema_migrations, get_db, SessionLocal
+from app.ai_dispatch import process_dispatch_command, run_location_cleanup
+from app.database import Base, engine, ensure_schema_migrations, get_db
 from app.gumroad import verify_gumroad_license
-from app.models import AppSetting, Client, EventLog, Feedback, Job, Team, Vehicle, Worker, WorkerAvailability, Zone
+from app.models import (
+    AppSetting,
+    Client,
+    CompanyAccount,
+    EventLog,
+    Feedback,
+    Job,
+    Team,
+    Vehicle,
+    Worker,
+    WorkerAvailability,
+    Zone,
+)
 from app.scheduler import (
+    _sc,
     auto_form_daily_teams,
     capture_snapshot,
     create_job_with_recurrence,
@@ -42,39 +59,75 @@ load_dotenv()
 Base.metadata.create_all(bind=engine)
 ensure_schema_migrations()
 
-app = FastAPI(title="GardenFlow AI Dispatch", version="1.1.0")
+app = FastAPI(title="FieldFlow — Crew & Dispatch Platform", version="2.0.0")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 _SESSION_SECRET = os.getenv("SESSION_SECRET", secrets.token_hex(32))
+_BUILD_ID = os.getenv("RENDER_GIT_COMMIT", "")[:8] or secrets.token_hex(4)
 
 
-def _auth_enabled() -> bool:
-    return bool(os.getenv("APP_PASSWORD", "").strip() or os.getenv("GUMROAD_PRODUCT_ID", "").strip())
+def _hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000)
+    return f"{salt}${dk.hex()}"
 
 
-def _make_session_token() -> str:
-    sig = hmac.new(_SESSION_SECRET.encode(), b"gardenflow_auth", hashlib.sha256).hexdigest()
-    return f"gf.{sig}"
+def _verify_password(password: str, stored: str) -> bool:
+    try:
+        salt, hex_dk = stored.split("$", 1)
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000)
+        return hmac.compare_digest(dk.hex(), hex_dk)
+    except Exception:
+        return False
 
 
-def require_auth(gf_session: Optional[str] = Cookie(default=None)):
-    """Enforce server-side session cookie when APP_PASSWORD or GUMROAD_PRODUCT_ID is configured."""
-    if not _auth_enabled():
-        return
-    expected = _make_session_token()
-    if not gf_session or not hmac.compare_digest(gf_session, expected):
+def _make_session_token(company_id: int) -> str:
+    payload = str(company_id)
+    sig = hmac.new(_SESSION_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def _parse_session_token(token: Optional[str]) -> Optional[int]:
+    if not token or "." not in token:
+        return None
+    payload, sig = token.split(".", 1)
+    expected_sig = hmac.new(_SESSION_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected_sig):
+        return None
+    try:
+        return int(payload)
+    except ValueError:
+        return None
+
+
+def get_current_company(
+    gf_session: Optional[str] = Cookie(default=None),
+    db: Session = Depends(get_db),
+) -> CompanyAccount:
+    cid = _parse_session_token(gf_session)
+    if cid is None:
         raise HTTPException(status_code=401, detail="Authentication required")
-
-
-@app.on_event("startup")
-def on_startup():
-    # Tables are created on import; leave DB empty on first run so the Setup Wizard launches.
-    pass
+    acc = db.query(CompanyAccount).filter(CompanyAccount.id == cid).first()
+    if not acc:
+        raise HTTPException(status_code=401, detail="Session expired. Please sign in again.")
+    return acc
 
 
 # --- Pydantic Schemas ---
+
+class RegisterIn(BaseModel):
+    company_name: str
+    email: str
+    password: str
+    license_key: Optional[str] = ""
+
+
+class LoginIn(BaseModel):
+    email: str
+    password: str
+
 
 class DispatchPromptIn(BaseModel):
     prompt: str
@@ -193,16 +246,6 @@ class PlanDayIn(BaseModel):
     items: list[PlanDayItem]
 
 
-class AuthCheckIn(BaseModel):
-    email: Optional[str] = ""
-    password: Optional[str] = ""
-    license_key: Optional[str] = ""
-
-
-class ResetEmailIn(BaseModel):
-    recovery_code: str
-
-
 class SetupVehicleIn(BaseModel):
     name: str
     vehicle_type: str = "truck"
@@ -254,82 +297,90 @@ def serve_ui():
     return FileResponse(str(STATIC_DIR / "index.html"))
 
 
-_BUILD_ID = os.getenv("RENDER_GIT_COMMIT", "")[:8] or secrets.token_hex(4)
-
-
 @app.get("/api/health")
 def health():
     return {"status": "ok", "build": _BUILD_ID}
 
 
 @app.get("/api/auth/config")
-def auth_config(gf_session: Optional[str] = Cookie(default=None)):
-    authenticated = True
-    if _auth_enabled():
-        authenticated = bool(gf_session and hmac.compare_digest(gf_session, _make_session_token()))
+def auth_config(gf_session: Optional[str] = Cookie(default=None), db: Session = Depends(get_db)):
+    cid = _parse_session_token(gf_session)
+    acc = db.query(CompanyAccount).filter(CompanyAccount.id == cid).first() if cid else None
     return {
-        "email_required": _auth_enabled(),
-        "password_required": bool(os.getenv("APP_PASSWORD", "").strip()),
+        "authenticated": acc is not None,
+        "company_name": acc.company_name if acc else "",
+        "email": acc.email if acc else "",
         "gumroad_required": bool(os.getenv("GUMROAD_PRODUCT_ID", "").strip()),
-        "authenticated": authenticated,
     }
 
 
-@app.post("/api/auth/verify")
-async def auth_verify(body: AuthCheckIn, response: Response, db: Session = Depends(get_db)):
+@app.post("/api/auth/register")
+async def auth_register(body: RegisterIn, response: Response, db: Session = Depends(get_db)):
+    cname = (body.company_name or "").strip()
     email = (body.email or "").strip().lower()
-    if _auth_enabled():
-        if "@" not in email or "." not in email.split("@")[-1]:
-            raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    pw = (body.password or "").strip()
+    if not cname:
+        raise HTTPException(status_code=400, detail="Please enter your company name.")
+    if "@" not in email or "." not in email.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    if len(pw) < 4:
+        raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
 
-        env_email = os.getenv("APP_EMAIL", "").strip().lower()
-        owner_row = db.query(AppSetting).filter(AppSetting.key == "owner_email").first()
-        locked_email = env_email or (owner_row.value.strip().lower() if owner_row and owner_row.value else "")
-        if locked_email and email != locked_email:
-            raise HTTPException(
-                status_code=401,
-                detail="That email doesn't exist or isn't associated with this account.",
-            )
+    if db.query(CompanyAccount).filter(CompanyAccount.email == email).first():
+        raise HTTPException(status_code=400, detail="An account with that email already exists.")
 
-    expected_pw = os.getenv("APP_PASSWORD", "").strip()
-    if expected_pw and (body.password or "").strip() != expected_pw:
-        raise HTTPException(status_code=401, detail="Wrong password.")
     gum = await verify_gumroad_license(body.license_key or "")
     if not gum["valid"]:
-        raise HTTPException(status_code=403, detail=gum.get("message", "License invalid."))
+        raise HTTPException(status_code=403, detail=gum.get("message", "Invalid Gumroad license key."))
 
-    if _auth_enabled() and not env_email and not locked_email:
-        if owner_row:
-            owner_row.value = email
-        else:
-            db.add(AppSetting(key="owner_email", value=email))
+    is_first = db.query(CompanyAccount).count() == 0
+    acc = CompanyAccount(
+        company_name=cname[:120],
+        email=email[:160],
+        password_hash=_hash_password(pw),
+        gumroad_license_key=(body.license_key or "").strip()[:120],
+    )
+    db.add(acc)
+    db.commit()
+    db.refresh(acc)
+
+    # Claim any pre-multi-tenant rows if this is the very first account
+    if is_first:
+        for tbl in (AppSetting, Zone, Client, Vehicle, Team, Worker, WorkerAvailability, Job, EventLog, Feedback):
+            db.query(tbl).filter(tbl.company_id.is_(None)).update({"company_id": acc.id})
         db.commit()
 
     response.set_cookie(
         key="gf_session",
-        value=_make_session_token(),
+        value=_make_session_token(acc.id),
         httponly=True,
         samesite="lax",
-        max_age=60 * 60 * 24 * 7,
+        max_age=60 * 60 * 24 * 14,
     )
-    return {"authenticated": True, "email": email, "mode": gum["mode"]}
+    return {"authenticated": True, "company_id": acc.id, "company_name": acc.company_name, "email": acc.email}
 
 
-@app.post("/api/auth/reset-email")
-def reset_registered_email(body: ResetEmailIn, response: Response, db: Session = Depends(get_db)):
-    """Clear the locked owner_email using RESET_CODE or SESSION_SECRET from Render env vars."""
-    code = (body.recovery_code or "").strip()
-    valid_codes = [
-        c for c in [os.getenv("RESET_CODE", "").strip(), os.getenv("SESSION_SECRET", "").strip()] if c
-    ]
-    if not valid_codes or not any(hmac.compare_digest(code, vc) for vc in valid_codes):
-        raise HTTPException(status_code=403, detail="Invalid recovery code.")
-    owner_row = db.query(AppSetting).filter(AppSetting.key == "owner_email").first()
-    if owner_row:
-        db.delete(owner_row)
-        db.commit()
-    response.delete_cookie("gf_session")
-    return {"ok": True, "message": "Registered email cleared. You can now log in with a new email."}
+@app.post("/api/auth/login")
+def auth_login(body: LoginIn, response: Response, db: Session = Depends(get_db)):
+    email = (body.email or "").strip().lower()
+    pw = (body.password or "").strip()
+    if "@" not in email or "." not in email.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+
+    acc = db.query(CompanyAccount).filter(CompanyAccount.email == email).first()
+    if not acc:
+        raise HTTPException(status_code=401, detail="That email doesn't exist or isn't associated with an account.")
+    if not _verify_password(pw, acc.password_hash):
+        raise HTTPException(status_code=401, detail="Wrong password.")
+
+    response.set_cookie(
+        key="gf_session",
+        value=_make_session_token(acc.id),
+        httponly=True,
+        samesite="lax",
+        max_age=60 * 60 * 24 * 14,
+    )
+    return {"authenticated": True, "company_id": acc.id, "company_name": acc.company_name, "email": acc.email}
 
 
 @app.post("/api/auth/logout")
@@ -338,31 +389,36 @@ def auth_logout(response: Response):
     return {"ok": True}
 
 
-# --- Protected Dispatch Routes ---
+# --- Tenant-Scoped Dispatch Routes ---
 
-@app.get("/api/board", dependencies=[Depends(require_auth)])
-def get_board(target_date: Optional[str] = None, db: Session = Depends(get_db)):
+@app.get("/api/board")
+def get_board(
+    target_date: Optional[str] = None,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
     d = target_date or date.today().isoformat()
-    teams = db.query(Team).order_by(Team.id.asc()).all()
-    vehicles = db.query(Vehicle).order_by(Vehicle.id.asc()).all()
-    workers = db.query(Worker).order_by(Worker.id.asc()).all()
+    teams = _sc(db.query(Team), Team, cid).order_by(Team.id.asc()).all()
+    vehicles = _sc(db.query(Vehicle), Vehicle, cid).order_by(Vehicle.id.asc()).all()
+    workers = _sc(db.query(Worker), Worker, cid).order_by(Worker.id.asc()).all()
     jobs = (
-        db.query(Job)
+        _sc(db.query(Job), Job, cid)
         .filter(Job.scheduled_date == d)
         .order_by(Job.start_minute.asc().nullslast(), Job.id.asc())
         .all()
     )
-    logs = db.query(EventLog).order_by(EventLog.id.desc()).limit(25).all()
+    logs = _sc(db.query(EventLog), EventLog, cid).order_by(EventLog.id.desc()).limit(25).all()
     can_undo = any(l.details and l.details.startswith("{") for l in logs)
-    db_zones = [z.name for z in db.query(Zone).order_by(Zone.id.asc()).all()]
+    db_zones = [z.name for z in _sc(db.query(Zone), Zone, cid).order_by(Zone.id.asc()).all()]
     extra_zones = {t.home_zone for t in teams if t.home_zone} | {j.zone for j in jobs if j.zone}
     all_zones = db_zones + sorted(z for z in extra_zones if z not in db_zones)
     if not all_zones:
-        all_zones = ["Central"]
+        all_zones = ["Main Area"]
 
     avails = {
         a.worker_id: a
-        for a in db.query(WorkerAvailability).filter(WorkerAvailability.date == d).all()
+        for a in _sc(db.query(WorkerAvailability), WorkerAvailability, cid).filter(WorkerAvailability.date == d).all()
     }
 
     def avail_str(wid: int) -> str:
@@ -376,9 +432,10 @@ def get_board(target_date: Optional[str] = None, db: Session = Depends(get_db)):
             parts.append(f"until {fmt_time(a.available_until)}")
         return " ".join(parts) or a.note
 
-    ws, we, bb, _ = get_schedule_settings(db)
+    ws, we, bb, _ = get_schedule_settings(db, company_id=cid)
     return {
         "date": d,
+        "company_name": company.company_name,
         "needs_setup": len(teams) == 0 and len(workers) == 0 and len(vehicles) == 0,
         "can_undo": can_undo,
         "settings": {"work_start": ws, "work_end": we, "break_buffer": bb},
@@ -398,9 +455,9 @@ def get_board(target_date: Optional[str] = None, db: Session = Depends(get_db)):
                 "default_vehicle_type": c.default_vehicle_type,
                 "notes": c.notes,
             }
-            for c in db.query(Client).order_by(Client.name.asc()).all()
+            for c in _sc(db.query(Client), Client, cid).order_by(Client.name.asc()).all()
         ],
-        "warnings": get_warnings(db, d),
+        "warnings": get_warnings(db, d, company_id=cid),
         "teams": [
             {
                 "id": t.id,
@@ -444,6 +501,7 @@ def get_board(target_date: Optional[str] = None, db: Session = Depends(get_db)):
                 "can_drive": w.can_drive,
                 "status": w.status,
                 "team_id": w.team_id,
+                "availability": avail_str(w.id),
             }
             for w in workers
             if w.team_id is None
@@ -457,7 +515,7 @@ def get_board(target_date: Optional[str] = None, db: Session = Depends(get_db)):
                 "equipment": v.equipment,
                 "status": v.status,
                 "team_id": v.team.id if v.team else None,
-                "team_name": v.team.name if v.team else "Spare / Unassigned",
+                "team_name": v.team.name if v.team else "Unassigned",
             }
             for v in vehicles
         ],
@@ -507,27 +565,31 @@ def get_board(target_date: Optional[str] = None, db: Session = Depends(get_db)):
     }
 
 
-@app.get("/api/routes", dependencies=[Depends(require_auth)])
-def get_daily_routes(target_date: Optional[str] = None, db: Session = Depends(get_db)):
-    """Return formatted daily route sheets per team for printing or texting to crew leads."""
+@app.get("/api/routes")
+def get_daily_routes(
+    target_date: Optional[str] = None,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
     d = target_date or date.today().isoformat()
-    teams = db.query(Team).order_by(Team.id.asc()).all()
+    teams = _sc(db.query(Team), Team, cid).filter(Team.active.is_(True)).order_by(Team.id.asc()).all()
     routes = []
     for t in teams:
         jobs = (
-            db.query(Job)
+            _sc(db.query(Job), Job, cid)
             .filter(Job.assigned_team_id == t.id, Job.scheduled_date == d)
             .order_by(Job.start_minute.asc().nullslast())
             .all()
         )
         active_names = [w.name for w in t.workers if w.status == "active"]
-        vname = t.vehicle.name if t.vehicle else "NO VEHICLE"
+        vname = t.vehicle.name if t.vehicle else "No Vehicle"
         packing = get_team_packing_list(jobs)
         lines = [
             f"{t.name} ({d}) — {vname}",
             f"Start From: {t.home_zone}",
             f"Crew: {', '.join(active_names) or 'None'}",
-            f"Pack in Truck/Van: {', '.join(packing) if packing else 'Standard kit only'}",
+            f"Pack in Vehicle: {', '.join(packing) if packing else 'Standard kit only'}",
             "Stops:",
         ]
         for i, j in enumerate(jobs, 1):
@@ -551,40 +613,58 @@ def get_daily_routes(target_date: Optional[str] = None, db: Session = Depends(ge
     return {"date": d, "routes": routes}
 
 
-@app.post("/api/dispatch/ai", dependencies=[Depends(require_auth)])
-async def ai_dispatch(body: DispatchPromptIn, db: Session = Depends(get_db)):
+@app.post("/api/dispatch/ai")
+async def ai_dispatch(
+    body: DispatchPromptIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
     d = body.target_date or date.today().isoformat()
-    return await process_dispatch_command(db, body.prompt, d)
+    return await process_dispatch_command(db, body.prompt, d, company_id=company.id)
 
 
-@app.post("/api/rebalance", dependencies=[Depends(require_auth)])
-def api_rebalance(target_date: Optional[str] = None, db: Session = Depends(get_db)):
+@app.post("/api/rebalance")
+def api_rebalance(
+    target_date: Optional[str] = None,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
     d = target_date or date.today().isoformat()
-    return rebalance_schedule(db, d, reason="Auto-Optimize")
+    return rebalance_schedule(db, d, reason="Auto-Optimize", company_id=company.id)
 
 
-@app.post("/api/undo", dependencies=[Depends(require_auth)])
-def api_undo(db: Session = Depends(get_db)):
-    return undo_last_change(db)
+@app.post("/api/undo")
+def api_undo(company: CompanyAccount = Depends(get_current_company), db: Session = Depends(get_db)):
+    return undo_last_change(db, company_id=company.id)
 
 
-@app.post("/api/rain-out", dependencies=[Depends(require_auth)])
-def api_rain_out(body: RainOutIn, db: Session = Depends(get_db)):
+@app.post("/api/rain-out")
+def api_rain_out(
+    body: RainOutIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
     from_d = body.from_date or date.today().isoformat()
-    return handle_rain_out(db, from_d, body.to_date)
+    return handle_rain_out(db, from_d, body.to_date, company_id=company.id)
 
 
-@app.post("/api/workers/{worker_id}/status", dependencies=[Depends(require_auth)])
-def update_worker_status(worker_id: int, body: WorkerStatusIn, db: Session = Depends(get_db)):
+@app.post("/api/workers/{worker_id}/status")
+def update_worker_status(
+    worker_id: int,
+    body: WorkerStatusIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
     d = body.target_date or date.today().isoformat()
     if body.status == "sick":
         try:
-            return handle_sick_call(db, worker_id, d)
+            return handle_sick_call(db, worker_id, d, company_id=cid)
         except ValueError as e:
             raise HTTPException(status_code=404, detail=str(e))
 
-    snap = capture_snapshot(db)
-    worker = db.query(Worker).filter(Worker.id == worker_id).first()
+    snap = capture_snapshot(db, target_date=d, company_id=cid)
+    worker = _sc(db.query(Worker), Worker, cid).filter(Worker.id == worker_id).first()
     if not worker:
         raise HTTPException(status_code=404, detail="Worker not found")
 
@@ -602,134 +682,176 @@ def update_worker_status(worker_id: int, body: WorkerStatusIn, db: Session = Dep
         worker.skills = body.skills.strip() or "mowing"
         changes.append("skills updated")
 
-    db.add(EventLog(event_type="worker", description=f"Updated {worker.name} ({', '.join(changes)}).", details=snap))
+    db.add(EventLog(company_id=cid, event_type="worker", description=f"Updated {worker.name} ({', '.join(changes)}).", details=snap))
     db.commit()
-    return {"summary": f"Updated {worker.name} ({', '.join(changes)}).", "warnings": get_warnings(db, d)}
+    return {"summary": f"Updated {worker.name} ({', '.join(changes)}).", "warnings": get_warnings(db, d, company_id=cid)}
 
 
-@app.post("/api/teams/{team_id}/delay", dependencies=[Depends(require_auth)])
-def update_team_delay(team_id: int, body: DelayIn, db: Session = Depends(get_db)):
+@app.post("/api/teams/{team_id}/delay")
+def update_team_delay(
+    team_id: int,
+    body: DelayIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
     d = body.target_date or date.today().isoformat()
     try:
-        return handle_team_delay(db, team_id, body.delay_minutes, d)
+        return handle_team_delay(db, team_id, body.delay_minutes, d, company_id=company.id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
 
-@app.post("/api/teams/{team_id}/active", dependencies=[Depends(require_auth)])
-def set_team_active(team_id: int, body: TeamActiveIn, db: Session = Depends(get_db)):
-    t = db.query(Team).filter(Team.id == team_id).first()
+@app.post("/api/teams/{team_id}/active")
+def set_team_active(
+    team_id: int,
+    body: TeamActiveIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    t = _sc(db.query(Team), Team, company.id).filter(Team.id == team_id).first()
     if not t:
         raise HTTPException(status_code=404, detail="Team not found")
     t.active = body.active
-    db.add(EventLog(event_type="team", description=f"{'Activated' if body.active else 'Paused'} {t.name}."))
+    db.add(EventLog(company_id=company.id, event_type="team", description=f"{'Activated' if body.active else 'Paused'} {t.name}."))
     db.commit()
     return {"ok": True, "summary": f"{'Activated' if body.active else 'Paused'} {t.name}."}
 
 
-@app.post("/api/teams/auto-form", dependencies=[Depends(require_auth)])
-def api_auto_form_teams(target_date: Optional[str] = None, db: Session = Depends(get_db)):
+@app.post("/api/teams/auto-form")
+def api_auto_form_teams(
+    target_date: Optional[str] = None,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
     d = target_date or date.today().isoformat()
-    return auto_form_daily_teams(db, d)
+    return auto_form_daily_teams(db, d, company_id=company.id)
 
 
-@app.post("/api/teams/{team_id}/vehicle", dependencies=[Depends(require_auth)])
-def assign_team_vehicle(team_id: int, body: TeamVehicleIn, db: Session = Depends(get_db)):
+@app.post("/api/teams/{team_id}/vehicle")
+def assign_team_vehicle(
+    team_id: int,
+    body: TeamVehicleIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
     d = body.target_date or date.today().isoformat()
-    snap = capture_snapshot(db)
-    team = db.query(Team).filter(Team.id == team_id).first()
+    snap = capture_snapshot(db, target_date=d, company_id=cid)
+    team = _sc(db.query(Team), Team, cid).filter(Team.id == team_id).first()
     if not team:
         raise HTTPException(status_code=404, detail="Team not found")
     if body.vehicle_id:
-        for other in db.query(Team).filter(Team.vehicle_id == body.vehicle_id).all():
+        for other in _sc(db.query(Team), Team, cid).filter(Team.vehicle_id == body.vehicle_id).all():
             other.vehicle_id = None
     team.vehicle_id = body.vehicle_id if body.vehicle_id and body.vehicle_id > 0 else None
     db.flush()
-    res = rebalance_schedule(db, d, reason=f"Changed vehicle for {team.name}", snap=snap)
+    res = rebalance_schedule(db, d, reason=f"Changed vehicle for {team.name}", snap=snap, company_id=cid)
     return {"summary": f"Updated vehicle for {team.name}. {res['summary']}", "warnings": res["warnings"]}
 
 
-@app.post("/api/settings", dependencies=[Depends(require_auth)])
-def update_schedule_settings(body: ScheduleSettingsIn, db: Session = Depends(get_db)):
+@app.post("/api/settings")
+def update_schedule_settings(
+    body: ScheduleSettingsIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
     d = body.target_date or date.today().isoformat()
     for k, val in [("work_start", body.work_start), ("work_end", body.work_end), ("break_buffer", body.break_buffer)]:
-        row = db.query(AppSetting).filter(AppSetting.key == k).first()
+        row = _sc(db.query(AppSetting), AppSetting, cid).filter(AppSetting.key == k).first()
         if row:
             row.value = str(val)
         else:
-            db.add(AppSetting(key=k, value=str(val)))
+            db.add(AppSetting(company_id=cid, key=k, value=str(val)))
     db.commit()
-    res = rebalance_schedule(db, d, reason="Updated workday hours / break buffer")
+    res = rebalance_schedule(db, d, reason="Updated workday hours / break buffer", company_id=cid)
     return {"summary": f"Saved workday hours ({fmt_time(body.work_start)}–{fmt_time(body.work_end)}, {body.break_buffer}m break buffer).", **res}
 
 
-@app.post("/api/teams/{team_id}/start-location", dependencies=[Depends(require_auth)])
-def update_team_start_location(team_id: int, body: StartLocationIn, db: Session = Depends(get_db)):
+@app.post("/api/teams/{team_id}/start-location")
+def update_team_start_location(
+    team_id: int,
+    body: StartLocationIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
     d = body.target_date or date.today().isoformat()
-    snap = capture_snapshot(db)
-    team = db.query(Team).filter(Team.id == team_id).first()
+    snap = capture_snapshot(db, target_date=d, company_id=cid)
+    team = _sc(db.query(Team), Team, cid).filter(Team.id == team_id).first()
     if not team:
         raise HTTPException(status_code=404, detail="Team not found")
     team.home_zone = body.start_zone.strip() or "Central"
     db.flush()
-    res = rebalance_schedule(db, d, reason=f"{team.name} morning start -> {team.home_zone}", snap=snap)
+    res = rebalance_schedule(db, d, reason=f"{team.name} morning start -> {team.home_zone}", snap=snap, company_id=cid)
     return {"summary": f"Set {team.name} morning start to {team.home_zone}. {res['summary']}", "warnings": res["warnings"]}
 
 
-@app.post("/api/vehicles/{vehicle_id}/status", dependencies=[Depends(require_auth)])
-def update_vehicle_status(vehicle_id: int, body: VehicleStatusIn, db: Session = Depends(get_db)):
+@app.post("/api/vehicles/{vehicle_id}/status")
+def update_vehicle_status(
+    vehicle_id: int,
+    body: VehicleStatusIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
     d = body.target_date or date.today().isoformat()
     try:
-        return handle_vehicle_issue(db, vehicle_id, d, body.status)
+        return handle_vehicle_issue(db, vehicle_id, d, body.status, company_id=company.id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
 
-def _upsert_client(db: Session, name: str, address: str, zone: str, btype: str, access: str, present: str, jtype: str, dur: int, workers: int, vtype: str, notes: str) -> None:
-    cname = name.strip()
+def _upsert_client(db: Session, cid: int, name: str, address: str, zone: str, btype: str, access: str, present: str, jtype: str, dur: int, workers: int, vtype: str, notes: str) -> None:
+    cname = name.strip()[:120]
     if not cname or cname == "New Client":
         return
-    c = db.query(Client).filter(Client.name == cname).first()
+    c = _sc(db.query(Client), Client, cid).filter(Client.name == cname).first()
     if c:
-        c.address = address or c.address
-        c.zone = zone or c.zone
-        c.building_type = btype or c.building_type
-        c.access_code = access or c.access_code
-        c.client_present = present or c.client_present
-        c.default_job_type = jtype or c.default_job_type
+        c.address = (address or c.address)[:200]
+        c.zone = (zone or c.zone)[:80]
+        c.building_type = (btype or c.building_type)[:60]
+        c.access_code = (access or c.access_code)[:120]
+        c.client_present = (present or c.client_present)[:60]
+        c.default_job_type = (jtype or c.default_job_type)[:60]
         c.default_duration = dur or c.default_duration
         c.default_workers = workers or c.default_workers
-        c.default_vehicle_type = vtype or c.default_vehicle_type
+        c.default_vehicle_type = (vtype or c.default_vehicle_type)[:20]
         c.notes = notes or c.notes
     else:
         db.add(
             Client(
+                company_id=cid,
                 name=cname,
-                address=address,
-                zone=zone,
-                building_type=btype,
-                access_code=access,
-                client_present=present,
-                default_job_type=jtype,
+                address=(address or "TBD")[:200],
+                zone=(zone or "Central")[:80],
+                building_type=btype[:60],
+                access_code=access[:120],
+                client_present=present[:60],
+                default_job_type=jtype[:60],
                 default_duration=dur,
                 default_workers=workers,
-                default_vehicle_type=vtype,
+                default_vehicle_type=vtype[:20],
                 notes=notes,
             )
         )
     db.flush()
 
 
-@app.post("/api/jobs", dependencies=[Depends(require_auth)])
-def create_job(body: JobCreateIn, db: Session = Depends(get_db)):
+@app.post("/api/jobs")
+def create_job(
+    body: JobCreateIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
     d = body.scheduled_date or date.today().isoformat()
     zname = body.zone.strip() or "Central"
-    if zname and not db.query(Zone).filter(Zone.name == zname).first():
+    if zname and not _sc(db.query(Zone), Zone, cid).filter(Zone.name == zname).first():
         z_coords = geocode_place(zname)
-        db.add(Zone(name=zname, lat=z_coords[0] if z_coords else None, lng=z_coords[1] if z_coords else None))
+        db.add(Zone(company_id=cid, name=zname, lat=z_coords[0] if z_coords else None, lng=z_coords[1] if z_coords else None))
         db.flush()
     _upsert_client(
-        db, body.client_name, body.address, zname, body.building_type, body.access_code,
+        db, cid, body.client_name, body.address, zname, body.building_type, body.access_code,
         body.client_present, body.job_type, body.duration_minutes, body.required_workers,
         body.required_vehicle_type, body.notes,
     )
@@ -737,12 +859,12 @@ def create_job(body: JobCreateIn, db: Session = Depends(get_db)):
     return create_job_with_recurrence(
         db,
         {
-            "client_name": body.client_name,
-            "address": body.address,
-            "zone": zname,
+            "client_name": body.client_name[:120],
+            "address": body.address[:200],
+            "zone": zname[:80],
             "lat": j_coords[0] if j_coords else None,
             "lng": j_coords[1] if j_coords else None,
-            "job_type": body.job_type,
+            "job_type": body.job_type[:60],
             "duration_minutes": body.duration_minutes,
             "required_workers": body.required_workers,
             "required_vehicle_type": body.required_vehicle_type,
@@ -758,20 +880,25 @@ def create_job(body: JobCreateIn, db: Session = Depends(get_db)):
             "client_present": body.client_present,
             "notes": body.notes,
         },
+        company_id=cid,
     )
 
 
-@app.post("/api/jobs/plan-day", dependencies=[Depends(require_auth)])
-def plan_day_from_clients(body: PlanDayIn, db: Session = Depends(get_db)):
-    """Schedule multiple saved clients for a day in a single click."""
+@app.post("/api/jobs/plan-day")
+def plan_day_from_clients(
+    body: PlanDayIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
     d = body.scheduled_date or date.today().isoformat()
     if not body.items:
         raise HTTPException(status_code=400, detail="Select at least one client.")
 
-    snap = capture_snapshot(db, d)
+    snap = capture_snapshot(db, d, company_id=cid)
     client_ids = [it.client_id for it in body.items]
-    clients_map = {c.id: c for c in db.query(Client).filter(Client.id.in_(client_ids)).all()}
-    zones_map = {z.name.lower(): z for z in db.query(Zone).all()}
+    clients_map = {c.id: c for c in _sc(db.query(Client), Client, cid).filter(Client.id.in_(client_ids)).all()}
+    zones_map = {z.name.lower(): z for z in _sc(db.query(Zone), Zone, cid).all()}
 
     created = 0
     for it in body.items:
@@ -784,6 +911,7 @@ def plan_day_from_clients(body: PlanDayIn, db: Session = Depends(get_db)):
         zc = zones_map.get((c.zone or "").lower())
         db.add(
             Job(
+                company_id=cid,
                 client_name=c.name[:120],
                 address=(c.address or "TBD")[:200],
                 zone=(c.zone or "Central")[:80],
@@ -805,29 +933,25 @@ def plan_day_from_clients(body: PlanDayIn, db: Session = Depends(get_db)):
         created += 1
 
     db.commit()
-    res = rebalance_schedule(db, d, reason=f"Planned {created} client job(s)", snap=snap)
+    res = rebalance_schedule(db, d, reason=f"Planned {created} client job(s)", snap=snap, company_id=cid)
     return {"ok": True, "created": created, "summary": f"Scheduled {created} client(s) for {d}. {res['summary']}", "warnings": res["warnings"]}
 
 
-@app.post("/api/jobs/bulk", dependencies=[Depends(require_auth)])
-def bulk_create_jobs(body: BulkJobsIn, db: Session = Depends(get_db)):
-    """
-    Bulk-import jobs from CSV or 1-per-line text:
-    Client | Address | Zone | Job Type | Duration (min) | Vehicle (any/truck/van) | Notes
-    """
-    import csv
-    import io
-    import re
-
+@app.post("/api/jobs/bulk")
+def bulk_create_jobs(
+    body: BulkJobsIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
     d = body.scheduled_date or date.today().isoformat()
     lines = [ln.strip() for ln in body.raw_text.splitlines() if ln.strip()]
     if not lines:
         raise HTTPException(status_code=400, detail="Please paste at least one job line.")
 
-    snap = capture_snapshot(db)
+    snap = capture_snapshot(db, d, company_id=cid)
     created_count = 0
     for idx, line in enumerate(lines):
-        # Skip CSV header row if present
         if idx == 0 and any(h in line.lower() for h in ("client_name", "client,address", "client|address")):
             continue
         if "|" in line:
@@ -849,25 +973,26 @@ def bulk_create_jobs(body: BulkJobsIn, db: Session = Depends(get_db)):
             vtype = "any"
         notes = parts[6] if len(parts) > 6 else ""
 
-        if zname and not db.query(Zone).filter(Zone.name == zname).first():
+        if zname and not _sc(db.query(Zone), Zone, cid).filter(Zone.name == zname).first():
             zc = geocode_place(zname)
-            db.add(Zone(name=zname, lat=zc[0] if zc else None, lng=zc[1] if zc else None))
+            db.add(Zone(company_id=cid, name=zname, lat=zc[0] if zc else None, lng=zc[1] if zc else None))
             db.flush()
 
-        _upsert_client(db, cname, addr, zname, "", "", "", jtype, dur, 3, vtype, notes)
+        _upsert_client(db, cid, cname, addr, zname, "", "", "", jtype, dur, 3, vtype, notes)
         jc = geocode_place(addr) or geocode_place(zname)
         db.add(
             Job(
-                client_name=cname,
-                address=addr,
-                zone=zname,
+                company_id=cid,
+                client_name=cname[:120],
+                address=addr[:200],
+                zone=zname[:80],
                 lat=jc[0] if jc else None,
                 lng=jc[1] if jc else None,
-                job_type=jtype,
+                job_type=jtype[:60],
                 duration_minutes=dur,
                 required_workers=3,
                 required_vehicle_type=vtype,
-                required_skill=jtype,
+                required_skill=jtype if jtype in ("mowing", "hedging", "tree_work", "planting", "pruning", "weeding", "cleanup") else "",
                 scheduled_date=d,
                 status="unassigned",
                 notes=notes,
@@ -876,7 +1001,7 @@ def bulk_create_jobs(body: BulkJobsIn, db: Session = Depends(get_db)):
         created_count += 1
 
     db.commit()
-    res = rebalance_schedule(db, d, reason=f"Bulk imported {created_count} job(s)", snap=snap)
+    res = rebalance_schedule(db, d, reason=f"Bulk imported {created_count} job(s)", snap=snap, company_id=cid)
     return {"ok": True, "created": created_count, "summary": f"Imported {created_count} job(s). {res['summary']}", "warnings": res["warnings"]}
 
 
@@ -895,7 +1020,6 @@ def _pick_col(row: dict, candidates: list[str]) -> str:
 
 
 def _parse_any_date(raw: str, fallback: str) -> str:
-    from datetime import datetime
     s = (raw or "").strip()
     if not s:
         return fallback
@@ -907,33 +1031,27 @@ def _parse_any_date(raw: str, fallback: str) -> str:
     return fallback
 
 
-@app.post("/api/import/jobber", dependencies=[Depends(require_auth)])
-def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
-    """
-    Import Clients and Jobs/Visits exported from Jobber CSVs into this account only:
-    - Imports clients into the saved Client directory & creates Zones.
-    - Imports past jobs as 'completed' history (so AI knows past durations/notes without cluttering today).
-    - Imports today/future jobs as 'unassigned' and auto-schedules today's jobs.
-    """
-    import csv
-    import io
-    import re
-
+@app.post("/api/import/jobber")
+def import_from_jobber(
+    body: JobberImportIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
     client_texts = [c for c in ([body.clients_csv or ""] + list(body.clients_csvs or [])) if c.strip()]
     job_texts = [j for j in ([body.jobs_csv or ""] + list(body.jobs_csvs or [])) if j.strip()]
 
     if not client_texts and not job_texts:
         raise HTTPException(status_code=400, detail="Please upload at least one Jobber CSV (Clients or Jobs).")
 
-    snap = capture_snapshot(db)
+    snap = capture_snapshot(db, company_id=cid)
     today_str = date.today().isoformat()
     clients_imported = 0
     jobs_imported = 0
     skipped_duplicates = 0
 
-    import json as _json
-    hash_row = db.query(AppSetting).filter(AppSetting.key == "imported_file_hashes").first()
-    seen_hashes: set[str] = set(_json.loads(hash_row.value)) if (hash_row and hash_row.value) else set()
+    hash_row = _sc(db.query(AppSetting), AppSetting, cid).filter(AppSetting.key == "imported_file_hashes").first()
+    seen_hashes: set[str] = set(json.loads(hash_row.value)) if (hash_row and hash_row.value) else set()
 
     def _is_duplicate_and_record(raw_csv: str) -> bool:
         digest = hashlib.sha256(raw_csv.strip().encode("utf-8")).hexdigest()
@@ -942,18 +1060,17 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
         seen_hashes.add(digest)
         return False
 
-    # Pre-load existing Zones, Clients, and Job keys to avoid duplicates & slow DB round-trips
-    existing_zones = {z.name.strip().lower(): z for z in db.query(Zone).all()}
-    existing_clients = {c.name.strip().lower(): c for c in db.query(Client).all()}
+    existing_zones = {z.name.strip().lower(): z for z in _sc(db.query(Zone), Zone, cid).all()}
+    existing_clients = {c.name.strip().lower(): c for c in _sc(db.query(Client), Client, cid).all()}
     existing_job_keys = {
         (j.client_name.strip().lower(), j.scheduled_date, (j.job_type or "").strip().lower())
-        for j in db.query(Job).all()
+        for j in _sc(db.query(Job), Job, cid).all()
     }
 
     def ensure_zone(zname: str) -> str:
         zn = ((zname or "").strip() or "Central")[:80]
         if zn.lower() not in existing_zones:
-            z_obj = Zone(name=zn)
+            z_obj = Zone(company_id=cid, name=zn)
             db.add(z_obj)
             existing_zones[zn.lower()] = z_obj
         return existing_zones[zn.lower()].name
@@ -983,6 +1100,7 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
                 c.notes = notes
         else:
             c = Client(
+                company_id=cid,
                 name=cname,
                 address=(addr or "TBD")[:200],
                 zone=zname[:80],
@@ -998,7 +1116,6 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
             db.add(c)
             existing_clients[key] = c
 
-    # 1. Import Jobber Clients CSV(s)
     for c_csv in client_texts:
         if _is_duplicate_and_record(c_csv):
             skipped_duplicates += 1
@@ -1022,7 +1139,6 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
             fast_upsert_client(cname, addr or "TBD", zname, btype, access_code, "mowing", 60, "any", notes)
             clients_imported += 1
 
-    # 2. Import Jobber Jobs / Visits CSV(s)
     has_active_or_future = False
     for j_csv in job_texts:
         if _is_duplicate_and_record(j_csv):
@@ -1074,6 +1190,7 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
             existing_job_keys.add(j_key)
             db.add(
                 Job(
+                    company_id=cid,
                     client_name=cname[:120],
                     address=(addr or "TBD")[:200],
                     zone=zname[:80],
@@ -1091,14 +1208,14 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
             jobs_imported += 1
 
     if hash_row:
-        hash_row.value = _json.dumps(sorted(seen_hashes))
+        hash_row.value = json.dumps(sorted(seen_hashes))
     else:
-        db.add(AppSetting(key="imported_file_hashes", value=_json.dumps(sorted(seen_hashes))))
+        db.add(AppSetting(company_id=cid, key="imported_file_hashes", value=json.dumps(sorted(seen_hashes))))
 
-    db.add(EventLog(event_type="jobber_import", description=f"Imported {clients_imported} client(s) and {jobs_imported} job(s) from Jobber (skipped {skipped_duplicates} duplicate file(s)).", details=snap))
+    db.add(EventLog(company_id=cid, event_type="jobber_import", description=f"Imported {clients_imported} client(s) and {jobs_imported} job(s) from Jobber (skipped {skipped_duplicates} duplicate file(s)).", details=snap))
     db.commit()
     if has_active_or_future:
-        rebalance_schedule(db, today_str, reason="Jobber import", snap="")
+        rebalance_schedule(db, today_str, reason="Jobber import", snap="", company_id=cid)
     dup_note = f" (disregarded {skipped_duplicates} duplicate file(s) already imported)" if skipped_duplicates else ""
     return {
         "ok": True,
@@ -1109,11 +1226,17 @@ def import_from_jobber(body: JobberImportIn, db: Session = Depends(get_db)):
     }
 
 
-@app.post("/api/jobs/{job_id}/update", dependencies=[Depends(require_auth)])
-def update_job(job_id: int, body: JobReassignIn, db: Session = Depends(get_db)):
+@app.post("/api/jobs/{job_id}/update")
+def update_job(
+    job_id: int,
+    body: JobReassignIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
     d = body.target_date or date.today().isoformat()
-    snap = capture_snapshot(db)
-    job = db.query(Job).filter(Job.id == job_id).first()
+    snap = capture_snapshot(db, d, company_id=cid)
+    job = _sc(db.query(Job), Job, cid).filter(Job.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
@@ -1148,25 +1271,29 @@ def update_job(job_id: int, body: JobReassignIn, db: Session = Depends(get_db)):
     if body.notes is not None:
         job.notes = body.notes
 
-    db.add(EventLog(event_type="job", description=f"Updated job {job.client_name} (status={job.status}, team_id={job.assigned_team_id}).", details=snap))
+    db.add(EventLog(company_id=cid, event_type="job", description=f"Updated job {job.client_name} (status={job.status}, team_id={job.assigned_team_id}).", details=snap))
     db.commit()
-    return {"ok": True, "warnings": get_warnings(db, d)}
+    return {"ok": True, "warnings": get_warnings(db, d, company_id=cid)}
 
 
-@app.post("/api/jobs/clear-day", dependencies=[Depends(require_auth)])
-def clear_day_jobs(target_date: Optional[str] = None, db: Session = Depends(get_db)):
-    """Delete all jobs for target_date only (keeps clients, workers, vehicles, and zones intact)."""
+@app.post("/api/jobs/clear-day")
+def clear_day_jobs(
+    target_date: Optional[str] = None,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
     d = target_date or date.today().isoformat()
-    snap = capture_snapshot(db, d)
-    count = db.query(Job).filter(Job.scheduled_date == d).delete()
-    db.add(EventLog(event_type="clear_day", description=f"Cleared {count} job(s) from {d}.", details=snap))
+    snap = capture_snapshot(db, d, company_id=cid)
+    count = _sc(db.query(Job), Job, cid).filter(Job.scheduled_date == d).delete()
+    db.add(EventLog(company_id=cid, event_type="clear_day", description=f"Cleared {count} job(s) from {d}.", details=snap))
     db.commit()
     return {"ok": True, "cleared": count, "summary": f"Cleared {count} job(s) from {d}."}
 
 
-@app.get("/api/feedback", dependencies=[Depends(require_auth)])
-def list_feedback(db: Session = Depends(get_db)):
-    rows = db.query(Feedback).order_by(Feedback.id.desc()).limit(50).all()
+@app.get("/api/feedback")
+def list_feedback(company: CompanyAccount = Depends(get_current_company), db: Session = Depends(get_db)):
+    rows = _sc(db.query(Feedback), Feedback, company.id).order_by(Feedback.id.desc()).limit(50).all()
     return {
         "items": [
             {
@@ -1183,14 +1310,17 @@ def list_feedback(db: Session = Depends(get_db)):
     }
 
 
-@app.post("/api/feedback", dependencies=[Depends(require_auth)])
-async def submit_feedback(body: FeedbackIn, db: Session = Depends(get_db)):
+@app.post("/api/feedback")
+async def submit_feedback(
+    body: FeedbackIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
     msg = (body.message or "").strip()
     if not msg:
         raise HTTPException(status_code=400, detail="Please enter feedback.")
 
-    owner_row = db.query(AppSetting).filter(AppSetting.key == "owner_email").first()
-    author = (body.author or "").strip() or (owner_row.value if owner_row else "User")
+    author = (body.author or "").strip() or company.email
     issue_url = ""
 
     gh_token = os.getenv("GITHUB_TOKEN", "").strip()
@@ -1207,7 +1337,7 @@ async def submit_feedback(body: FeedbackIn, db: Session = Depends(get_db)):
                     },
                     json={
                         "title": f"[{body.category.upper()}] {msg[:70]}",
-                        "body": f"**Submitted by:** {author}\n**Category:** {body.category}\n\n{msg}",
+                        "body": f"**Company:** {company.company_name}\n**Submitted by:** {author}\n**Category:** {body.category}\n\n{msg}",
                         "labels": ["feedback"],
                     },
                 )
@@ -1216,15 +1346,26 @@ async def submit_feedback(body: FeedbackIn, db: Session = Depends(get_db)):
         except Exception:
             pass
 
-    fb = Feedback(author=author[:120], category=body.category[:40], message=msg, status="open", github_issue_url=issue_url)
+    fb = Feedback(
+        company_id=company.id,
+        author=author[:120],
+        category=body.category[:40],
+        message=msg,
+        status="open",
+        github_issue_url=issue_url,
+    )
     db.add(fb)
     db.commit()
     return {"ok": True, "id": fb.id, "github_issue_url": issue_url}
 
 
-@app.post("/api/feedback/{fb_id}/resolve", dependencies=[Depends(require_auth)])
-def resolve_feedback(fb_id: int, db: Session = Depends(get_db)):
-    fb = db.query(Feedback).filter(Feedback.id == fb_id).first()
+@app.post("/api/feedback/{fb_id}/resolve")
+def resolve_feedback(
+    fb_id: int,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    fb = _sc(db.query(Feedback), Feedback, company.id).filter(Feedback.id == fb_id).first()
     if not fb:
         raise HTTPException(status_code=404, detail="Feedback not found")
     fb.status = "resolved" if fb.status == "open" else "open"
@@ -1232,23 +1373,33 @@ def resolve_feedback(fb_id: int, db: Session = Depends(get_db)):
     return {"ok": True, "status": fb.status}
 
 
-@app.delete("/api/jobs/{job_id}", dependencies=[Depends(require_auth)])
-def delete_job(job_id: int, target_date: Optional[str] = None, db: Session = Depends(get_db)):
+@app.delete("/api/jobs/{job_id}")
+def delete_job(
+    job_id: int,
+    target_date: Optional[str] = None,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
     d = target_date or date.today().isoformat()
-    snap = capture_snapshot(db)
-    job = db.query(Job).filter(Job.id == job_id).first()
+    snap = capture_snapshot(db, d, company_id=cid)
+    job = _sc(db.query(Job), Job, cid).filter(Job.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     name = job.client_name
     db.delete(job)
-    db.add(EventLog(event_type="job", description=f"Deleted job: {name}.", details=snap))
+    db.add(EventLog(company_id=cid, event_type="job", description=f"Deleted job: {name}.", details=snap))
     db.commit()
-    return {"ok": True, "warnings": get_warnings(db, d)}
+    return {"ok": True, "warnings": get_warnings(db, d, company_id=cid)}
 
 
-@app.post("/api/setup", dependencies=[Depends(require_auth)])
-def company_setup(body: CompanySetupIn, db: Session = Depends(get_db)):
-    """First-time company setup: creates initial zones, vehicles, and workers (teams auto-form dynamically)."""
+@app.post("/api/setup")
+def company_setup(
+    body: CompanySetupIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
     if not body.vehicles:
         raise HTTPException(status_code=400, detail="Please add at least one vehicle.")
     if not body.workers:
@@ -1256,19 +1407,20 @@ def company_setup(body: CompanySetupIn, db: Session = Depends(get_db)):
 
     for zname in body.zones:
         zn = zname.strip()
-        if zn and not db.query(Zone).filter(Zone.name == zn).first():
+        if zn and not _sc(db.query(Zone), Zone, cid).filter(Zone.name == zn).first():
             zc = geocode_place(zn)
-            db.add(Zone(name=zn, lat=zc[0] if zc else None, lng=zc[1] if zc else None))
+            db.add(Zone(company_id=cid, name=zn, lat=zc[0] if zc else None, lng=zc[1] if zc else None))
     for t in body.teams:
         zn = t.home_zone.strip()
-        if zn and not db.query(Zone).filter(Zone.name == zn).first():
+        if zn and not _sc(db.query(Zone), Zone, cid).filter(Zone.name == zn).first():
             zc = geocode_place(zn)
-            db.add(Zone(name=zn, lat=zc[0] if zc else None, lng=zc[1] if zc else None))
+            db.add(Zone(company_id=cid, name=zn, lat=zc[0] if zc else None, lng=zc[1] if zc else None))
     db.flush()
 
     created_vehicles: list[Vehicle] = []
     for v in body.vehicles:
         veh = Vehicle(
+            company_id=cid,
             name=v.name.strip(),
             vehicle_type=v.vehicle_type,
             capacity=v.capacity,
@@ -1285,6 +1437,7 @@ def company_setup(body: CompanySetupIn, db: Session = Depends(get_db)):
         if t.vehicle_index is not None and 0 <= t.vehicle_index < len(created_vehicles):
             vid = created_vehicles[t.vehicle_index].id
         team = Team(
+            company_id=cid,
             name=t.name.strip(),
             home_zone=t.home_zone.strip() or "Central",
             vehicle_id=vid,
@@ -1301,6 +1454,7 @@ def company_setup(body: CompanySetupIn, db: Session = Depends(get_db)):
             tid = created_teams[w.team_index].id
         db.add(
             Worker(
+                company_id=cid,
                 name=w.name.strip(),
                 skills=w.skills.strip() or "mowing",
                 can_drive=w.can_drive,
@@ -1311,20 +1465,25 @@ def company_setup(body: CompanySetupIn, db: Session = Depends(get_db)):
 
     db.add(
         EventLog(
+            company_id=cid,
             event_type="setup",
             description=f"Completed initial setup: {len(created_vehicles)} vehicle(s), {len(created_teams)} team(s), {len(body.workers)} worker(s).",
         )
     )
     db.commit()
-    # Auto-form today's initial teams dynamically from vehicles, drivers, and workers
     if not created_teams or (body.workers and all(w.team_index is None for w in body.workers)):
-        auto_form_daily_teams(db, date.today().isoformat())
+        auto_form_daily_teams(db, date.today().isoformat(), company_id=cid)
     return {"ok": True}
 
 
-@app.post("/api/vehicles", dependencies=[Depends(require_auth)])
-def add_vehicle(body: SetupVehicleIn, db: Session = Depends(get_db)):
+@app.post("/api/vehicles")
+def add_vehicle(
+    body: SetupVehicleIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
     veh = Vehicle(
+        company_id=company.id,
         name=body.name.strip(),
         vehicle_type=body.vehicle_type,
         capacity=body.capacity,
@@ -1332,14 +1491,19 @@ def add_vehicle(body: SetupVehicleIn, db: Session = Depends(get_db)):
         status="available",
     )
     db.add(veh)
-    db.add(EventLog(event_type="fleet", description=f"Added vehicle: {veh.name}"))
+    db.add(EventLog(company_id=company.id, event_type="fleet", description=f"Added vehicle: {veh.name}"))
     db.commit()
     return {"ok": True, "id": veh.id}
 
 
-@app.post("/api/teams", dependencies=[Depends(require_auth)])
-def add_team(body: CreateTeamIn, db: Session = Depends(get_db)):
+@app.post("/api/teams")
+def add_team(
+    body: CreateTeamIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
     team = Team(
+        company_id=company.id,
         name=body.name.strip(),
         home_zone=body.home_zone.strip() or "Central",
         vehicle_id=body.vehicle_id,
@@ -1347,14 +1511,19 @@ def add_team(body: CreateTeamIn, db: Session = Depends(get_db)):
         active=True,
     )
     db.add(team)
-    db.add(EventLog(event_type="team", description=f"Added team: {team.name}"))
+    db.add(EventLog(company_id=company.id, event_type="team", description=f"Added team: {team.name}"))
     db.commit()
     return {"ok": True, "id": team.id}
 
 
-@app.post("/api/workers", dependencies=[Depends(require_auth)])
-def add_worker(body: CreateWorkerIn, db: Session = Depends(get_db)):
+@app.post("/api/workers")
+def add_worker(
+    body: CreateWorkerIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
     worker = Worker(
+        company_id=company.id,
         name=body.name.strip(),
         skills=body.skills.strip() or "mowing",
         can_drive=body.can_drive,
@@ -1362,123 +1531,150 @@ def add_worker(body: CreateWorkerIn, db: Session = Depends(get_db)):
         team_id=body.team_id if body.team_id and body.team_id > 0 else None,
     )
     db.add(worker)
-    db.add(EventLog(event_type="worker", description=f"Added worker: {worker.name}"))
+    db.add(EventLog(company_id=company.id, event_type="worker", description=f"Added worker: {worker.name}"))
     db.commit()
     return {"ok": True, "id": worker.id}
 
 
-@app.delete("/api/workers/{worker_id}", dependencies=[Depends(require_auth)])
-def delete_worker(worker_id: int, db: Session = Depends(get_db)):
-    w = db.query(Worker).filter(Worker.id == worker_id).first()
+@app.delete("/api/workers/{worker_id}")
+def delete_worker(
+    worker_id: int,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    w = _sc(db.query(Worker), Worker, company.id).filter(Worker.id == worker_id).first()
     if not w:
         raise HTTPException(status_code=404, detail="Worker not found")
     name = w.name
     db.delete(w)
-    db.add(EventLog(event_type="worker", description=f"Deleted worker: {name}"))
+    db.add(EventLog(company_id=company.id, event_type="worker", description=f"Deleted worker: {name}"))
     db.commit()
     return {"ok": True}
 
 
-@app.delete("/api/teams/{team_id}", dependencies=[Depends(require_auth)])
-def delete_team(team_id: int, db: Session = Depends(get_db)):
-    t = db.query(Team).filter(Team.id == team_id).first()
+@app.delete("/api/teams/{team_id}")
+def delete_team(
+    team_id: int,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
+    t = _sc(db.query(Team), Team, cid).filter(Team.id == team_id).first()
     if not t:
         raise HTTPException(status_code=404, detail="Team not found")
     name = t.name
-    for w in db.query(Worker).filter(Worker.team_id == team_id).all():
+    for w in _sc(db.query(Worker), Worker, cid).filter(Worker.team_id == team_id).all():
         w.team_id = None
-    for j in db.query(Job).filter(Job.assigned_team_id == team_id).all():
+    for j in _sc(db.query(Job), Job, cid).filter(Job.assigned_team_id == team_id).all():
         j.assigned_team_id = None
         if j.status != "completed":
             j.status = "unassigned"
     db.delete(t)
-    db.add(EventLog(event_type="team", description=f"Deleted team: {name}"))
+    db.add(EventLog(company_id=cid, event_type="team", description=f"Deleted team: {name}"))
     db.commit()
     return {"ok": True}
 
 
-@app.delete("/api/vehicles/{vehicle_id}", dependencies=[Depends(require_auth)])
-def delete_vehicle(vehicle_id: int, db: Session = Depends(get_db)):
-    v = db.query(Vehicle).filter(Vehicle.id == vehicle_id).first()
+@app.delete("/api/vehicles/{vehicle_id}")
+def delete_vehicle(
+    vehicle_id: int,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
+    v = _sc(db.query(Vehicle), Vehicle, cid).filter(Vehicle.id == vehicle_id).first()
     if not v:
         raise HTTPException(status_code=404, detail="Vehicle not found")
     name = v.name
-    for t in db.query(Team).filter(Team.vehicle_id == vehicle_id).all():
+    for t in _sc(db.query(Team), Team, cid).filter(Team.vehicle_id == vehicle_id).all():
         t.vehicle_id = None
     db.delete(v)
-    db.add(EventLog(event_type="fleet", description=f"Deleted vehicle: {name}"))
+    db.add(EventLog(company_id=cid, event_type="fleet", description=f"Deleted vehicle: {name}"))
     db.commit()
     return {"ok": True}
 
 
-@app.delete("/api/clients/{client_id}", dependencies=[Depends(require_auth)])
-def delete_client(client_id: int, db: Session = Depends(get_db)):
-    c = db.query(Client).filter(Client.id == client_id).first()
+@app.delete("/api/clients/{client_id}")
+def delete_client(
+    client_id: int,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    c = _sc(db.query(Client), Client, company.id).filter(Client.id == client_id).first()
     if not c:
         raise HTTPException(status_code=404, detail="Client not found")
     name = c.name
     db.delete(c)
-    db.add(EventLog(event_type="client", description=f"Deleted saved client: {name}"))
+    db.add(EventLog(company_id=company.id, event_type="client", description=f"Deleted saved client: {name}"))
     db.commit()
     return {"ok": True}
 
 
-@app.post("/api/zones", dependencies=[Depends(require_auth)])
-def add_zone(body: ZoneIn, db: Session = Depends(get_db)):
+@app.post("/api/zones")
+def add_zone(
+    body: ZoneIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Zone name required")
-    existing = db.query(Zone).filter(Zone.name == name).first()
+    existing = _sc(db.query(Zone), Zone, cid).filter(Zone.name == name).first()
     if existing:
         return {"ok": True, "id": existing.id, "name": existing.name}
     zc = geocode_place(name)
-    z = Zone(name=name, lat=zc[0] if zc else None, lng=zc[1] if zc else None)
+    z = Zone(company_id=cid, name=name, lat=zc[0] if zc else None, lng=zc[1] if zc else None)
     db.add(z)
-    db.add(EventLog(event_type="zone", description=f"Added service zone: {name}"))
+    db.add(EventLog(company_id=cid, event_type="zone", description=f"Added service zone: {name}"))
     db.commit()
     return {"ok": True, "id": z.id, "name": z.name}
 
 
-@app.delete("/api/zones", dependencies=[Depends(require_auth)])
-def delete_zone(name: str, db: Session = Depends(get_db)):
-    z = db.query(Zone).filter(Zone.name == name.strip()).first()
+@app.delete("/api/zones")
+def delete_zone(
+    name: str,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    z = _sc(db.query(Zone), Zone, company.id).filter(Zone.name == name.strip()).first()
     if z:
         db.delete(z)
-        db.add(EventLog(event_type="zone", description=f"Removed service zone: {name}"))
+        db.add(EventLog(company_id=company.id, event_type="zone", description=f"Removed service zone: {name}"))
         db.commit()
     return {"ok": True}
 
 
-@app.post("/api/cleanup/locations", dependencies=[Depends(require_auth)])
-async def cleanup_locations(db: Session = Depends(get_db)):
-    """Inspect all zones/locations, fix typos, move accidental street addresses out of zones, and merge duplicates."""
-    from app.ai_dispatch import run_location_cleanup
-    return await run_location_cleanup(db)
+@app.post("/api/cleanup/locations")
+async def cleanup_locations(
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    return await run_location_cleanup(db, company_id=company.id)
 
 
-@app.post("/api/company/clear", dependencies=[Depends(require_auth)])
-def clear_company_data(db: Session = Depends(get_db)):
-    """Wipe all teams, workers, vehicles, zones, and jobs so the First-Time Setup Wizard opens."""
-    db.query(Job).delete()
-    db.query(Worker).delete()
-    db.query(Team).delete()
-    db.query(Vehicle).delete()
-    db.query(Zone).delete()
-    db.query(Client).delete()
-    db.query(EventLog).delete()
-    db.query(AppSetting).filter(AppSetting.key == "imported_file_hashes").delete()
+@app.post("/api/company/clear")
+def clear_company_data(
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
+    for tbl in (Job, Worker, Team, Vehicle, Zone, Client, EventLog):
+        _sc(db.query(tbl), tbl, cid).delete()
+    _sc(db.query(AppSetting), AppSetting, cid).filter(AppSetting.key == "imported_file_hashes").delete()
     db.commit()
-    return {"ok": True, "message": "Cleared all data for fresh setup."}
+    return {"ok": True, "message": "Cleared all company data for fresh setup."}
 
 
-@app.post("/api/demo/reset", dependencies=[Depends(require_auth)])
-def reset_demo(target_date: Optional[str] = None, db: Session = Depends(get_db)):
-    db.query(Job).delete()
-    db.query(Worker).delete()
-    db.query(Team).delete()
-    db.query(Vehicle).delete()
-    db.query(Zone).delete()
-    db.query(EventLog).delete()
+@app.post("/api/demo/reset")
+def reset_demo(
+    target_date: Optional[str] = None,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
+    for tbl in (Job, Worker, Team, Vehicle, Zone, Client, EventLog):
+        _sc(db.query(tbl), tbl, cid).delete()
     db.commit()
-    seed_demo_data(db, target_date=target_date)
-    return {"ok": True, "message": "Demo data reset."}
+    seed_demo_data(db, target_date=target_date, company_id=cid)
+    return {"ok": True, "message": "Sample data loaded."}

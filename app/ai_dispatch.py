@@ -10,6 +10,7 @@ from datetime import date, datetime
 from app.models import EventLog, Job, Team, Vehicle, Worker, WorkerAvailability, Zone
 from app.scheduler import (
     _cascade_team_times,
+    _sc,
     auto_form_daily_teams,
     capture_snapshot,
     create_job_with_recurrence,
@@ -26,16 +27,16 @@ from app.scheduler import (
 from app.models import AppSetting, Client, EventLog
 
 
-def _build_context(db: Session, target_date: str | None = None) -> dict:
+def _build_context(db: Session, target_date: str | None = None, company_id: int | None = None) -> dict:
     d = target_date or date.today().isoformat()
-    jobs_q = db.query(Job).filter(Job.scheduled_date == d)
-    ws, we, bb, _ = get_schedule_settings(db)
-    avails = db.query(WorkerAvailability).filter(WorkerAvailability.date == d).all()
+    jobs_q = _sc(db.query(Job), Job, company_id).filter(Job.scheduled_date == d)
+    ws, we, bb, _ = get_schedule_settings(db, company_id=company_id)
+    avails = _sc(db.query(WorkerAvailability), WorkerAvailability, company_id).filter(WorkerAvailability.date == d).all()
     return {
         "target_date": d,
         "settings": {"work_start_min": ws, "work_end_min": we, "break_buffer_min": bb},
-        "warnings": [w["message"] for w in get_warnings(db, d)],
-        "zones": [z.name for z in db.query(Zone).all()],
+        "warnings": [w["message"] for w in get_warnings(db, d, company_id=company_id)],
+        "zones": [z.name for z in _sc(db.query(Zone), Zone, company_id).all()],
         "saved_clients": [
             {
                 "name": c.name,
@@ -46,11 +47,11 @@ def _build_context(db: Session, target_date: str | None = None) -> dict:
                 "default_duration": c.default_duration,
                 "notes": c.notes,
             }
-            for c in db.query(Client).order_by(Client.name.asc()).limit(100).all()
+            for c in _sc(db.query(Client), Client, company_id).order_by(Client.name.asc()).limit(100).all()
         ],
         "workers": [
             {"id": w.id, "name": w.name, "status": w.status, "team_id": w.team_id, "can_drive": w.can_drive, "skills": w.skills}
-            for w in db.query(Worker).all()
+            for w in _sc(db.query(Worker), Worker, company_id).all()
         ],
         "worker_availabilities_today": [
             {"worker_id": a.worker_id, "from_min": a.available_from, "until_min": a.available_until, "note": a.note}
@@ -58,11 +59,11 @@ def _build_context(db: Session, target_date: str | None = None) -> dict:
         ],
         "teams": [
             {"id": t.id, "name": t.name, "active": t.active, "home_zone": t.home_zone, "vehicle_id": t.vehicle_id, "delay_minutes": t.delay_minutes}
-            for t in db.query(Team).all()
+            for t in _sc(db.query(Team), Team, company_id).all()
         ],
         "vehicles": [
             {"id": v.id, "name": v.name, "type": v.vehicle_type, "capacity": v.capacity, "equipment": v.equipment, "status": v.status}
-            for v in db.query(Vehicle).all()
+            for v in _sc(db.query(Vehicle), Vehicle, company_id).all()
         ],
         "jobs": [
             {
@@ -373,9 +374,9 @@ async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
     return None
 
 
-async def process_dispatch_command(db: Session, text: str, target_date: str) -> dict:
+async def process_dispatch_command(db: Session, text: str, target_date: str, company_id: int | None = None) -> dict:
     """Parse a natural-language dispatch command and execute the corresponding schedule updates."""
-    ctx = _build_context(db, target_date)
+    ctx = _build_context(db, target_date, company_id=company_id)
     parsed = await _llm_parse(text, ctx)
     mode = "llm"
     clarification = None
@@ -399,10 +400,10 @@ async def process_dispatch_command(db: Session, text: str, target_date: str) -> 
             "actions_taken": [],
         }
 
-    return await execute_parsed_actions(db, parsed, target_date, mode=mode)
+    return await execute_parsed_actions(db, parsed, target_date, mode=mode, company_id=company_id)
 
 
-async def execute_parsed_actions(db: Session, parsed: list[dict], target_date: str, mode: str = "smart_parser") -> dict:
+async def execute_parsed_actions(db: Session, parsed: list[dict], target_date: str, mode: str = "smart_parser", company_id: int | None = None) -> dict:
     """Execute a list of high-level or universal low-level schedule actions with Undo snapshot support."""
     summaries: list[str] = []
     needs_cascade = False
@@ -411,30 +412,30 @@ async def execute_parsed_actions(db: Session, parsed: list[dict], target_date: s
     def ensure_snap():
         nonlocal low_level_snap
         if low_level_snap is None:
-            low_level_snap = capture_snapshot(db)
+            low_level_snap = capture_snapshot(db, target_date=target_date, company_id=company_id)
 
     for act in parsed:
         kind = act.get("action")
         if kind == "note" and act.get("message"):
             summaries.append(str(act["message"]))
         elif kind == "undo":
-            res = undo_last_change(db)
+            res = undo_last_change(db, company_id=company_id)
             summaries.append(res["summary"])
         elif kind == "rain_out":
-            res = handle_rain_out(db, target_date)
+            res = handle_rain_out(db, target_date, company_id=company_id)
             summaries.append(res["summary"])
         elif kind == "sick_call" and act.get("worker_id"):
-            res = handle_sick_call(db, int(act["worker_id"]), target_date)
+            res = handle_sick_call(db, int(act["worker_id"]), target_date, company_id=company_id)
             summaries.append(res["summary"])
         elif kind == "worker_active" and act.get("worker_id"):
             ensure_snap()
-            w = db.query(Worker).filter(Worker.id == int(act["worker_id"])).first()
+            w = _sc(db.query(Worker), Worker, company_id).filter(Worker.id == int(act["worker_id"])).first()
             if w:
                 w.status = "active"
                 summaries.append(f"Marked {w.name} as active.")
         elif kind == "move_worker" and act.get("worker_id"):
             ensure_snap()
-            w = db.query(Worker).filter(Worker.id == int(act["worker_id"])).first()
+            w = _sc(db.query(Worker), Worker, company_id).filter(Worker.id == int(act["worker_id"])).first()
             if w:
                 if "team_id" in act:
                     w.team_id = int(act["team_id"]) if act["team_id"] else None
@@ -443,11 +444,11 @@ async def execute_parsed_actions(db: Session, parsed: list[dict], target_date: s
                 summaries.append(f"Updated {w.name} (team={w.team_id}, status={w.status}).")
         elif kind == "set_worker_availability" and act.get("worker_id"):
             ensure_snap()
-            w = db.query(Worker).filter(Worker.id == int(act["worker_id"])).first()
+            w = _sc(db.query(Worker), Worker, company_id).filter(Worker.id == int(act["worker_id"])).first()
             if w:
                 av_date = act.get("date") or target_date
                 existing = (
-                    db.query(WorkerAvailability)
+                    _sc(db.query(WorkerAvailability), WorkerAvailability, company_id)
                     .filter(WorkerAvailability.worker_id == w.id, WorkerAvailability.date == av_date)
                     .first()
                 )
@@ -458,6 +459,7 @@ async def execute_parsed_actions(db: Session, parsed: list[dict], target_date: s
                 else:
                     db.add(
                         WorkerAvailability(
+                            company_id=company_id,
                             worker_id=w.id,
                             date=av_date,
                             available_from=act.get("available_from"),
@@ -466,13 +468,13 @@ async def execute_parsed_actions(db: Session, parsed: list[dict], target_date: s
                         )
                     )
                 db.flush()
-                if db.query(Job).filter(Job.scheduled_date == av_date).count() > 0:
-                    rebalance_schedule(db, av_date, reason=f"Availability ({w.name} on {av_date})", snap=low_level_snap)
-                    low_level_snap = None  # already committed by rebalance
+                if _sc(db.query(Job), Job, company_id).filter(Job.scheduled_date == av_date).count() > 0:
+                    rebalance_schedule(db, av_date, reason=f"Availability ({w.name} on {av_date})", snap=low_level_snap, company_id=company_id)
+                    low_level_snap = None
                 summaries.append(f"Logged {w.name}'s availability for {av_date}: {act.get('note', 'updated hours')}.")
         elif kind == "assign_vehicle" and act.get("team_id"):
             ensure_snap()
-            t = db.query(Team).filter(Team.id == int(act["team_id"])).first()
+            t = _sc(db.query(Team), Team, company_id).filter(Team.id == int(act["team_id"])).first()
             if t:
                 t.vehicle_id = int(act["vehicle_id"]) if act.get("vehicle_id") else None
                 if act.get("status") and t.vehicle:
@@ -481,7 +483,7 @@ async def execute_parsed_actions(db: Session, parsed: list[dict], target_date: s
                 summaries.append(f"Updated vehicle for {t.name}.")
         elif kind == "reassign_job" and act.get("job_id"):
             ensure_snap()
-            j = db.query(Job).filter(Job.id == int(act["job_id"])).first()
+            j = _sc(db.query(Job), Job, company_id).filter(Job.id == int(act["job_id"])).first()
             if j:
                 if "team_id" in act:
                     j.assigned_team_id = int(act["team_id"]) if act["team_id"] else None
@@ -494,7 +496,7 @@ async def execute_parsed_actions(db: Session, parsed: list[dict], target_date: s
                 summaries.append(f"Updated job {j.client_name}.")
         elif kind == "update_job_constraints" and act.get("job_id"):
             ensure_snap()
-            j = db.query(Job).filter(Job.id == int(act["job_id"])).first()
+            j = _sc(db.query(Job), Job, company_id).filter(Job.id == int(act["job_id"])).first()
             if j:
                 for field in ["window_start", "window_end", "required_vehicle_type", "required_equipment", "notes"]:
                     if field in act and act[field] is not None:
@@ -502,10 +504,10 @@ async def execute_parsed_actions(db: Session, parsed: list[dict], target_date: s
                 needs_cascade = True
                 summaries.append(f"Updated constraints for {j.client_name}.")
         elif kind == "team_delay" and act.get("team_id"):
-            res = handle_team_delay(db, int(act["team_id"]), int(act.get("delay_minutes", 30)), target_date)
+            res = handle_team_delay(db, int(act["team_id"]), int(act.get("delay_minutes", 30)), target_date, company_id=company_id)
             summaries.append(res["summary"])
         elif kind == "vehicle_issue" and act.get("vehicle_id"):
-            res = handle_vehicle_issue(db, int(act["vehicle_id"]), target_date, act.get("status", "maintenance"))
+            res = handle_vehicle_issue(db, int(act["vehicle_id"]), target_date, act.get("status", "maintenance"), company_id=company_id)
             summaries.append(res["summary"])
         elif kind == "vehicle_restrict" and act.get("vehicle_id"):
             res = handle_vehicle_restriction(
@@ -515,12 +517,13 @@ async def execute_parsed_actions(db: Session, parsed: list[dict], target_date: s
                 remove_equipment=act.get("remove_equipment", ["mower_trailer"]),
                 restrict_tag=act.get("restrict_tag", "no_wheeled"),
                 reason=act.get("reason", "Cargo/tailgate restriction"),
+                company_id=company_id,
             )
             summaries.append(res["summary"])
         elif kind == "add_job":
             zname = (act.get("zone") or "Central").strip()
-            if zname and not db.query(Zone).filter(Zone.name == zname).first():
-                db.add(Zone(name=zname))
+            if zname and not _sc(db.query(Zone), Zone, company_id).filter(Zone.name == zname).first():
+                db.add(Zone(company_id=company_id, name=zname))
                 db.flush()
             res = create_job_with_recurrence(
                 db,
@@ -542,17 +545,18 @@ async def execute_parsed_actions(db: Session, parsed: list[dict], target_date: s
                     "priority": act.get("priority", "normal"),
                     "scheduled_date": target_date,
                 },
+                company_id=company_id,
             )
             summaries.append(f"Added job for {act.get('client_name', 'New Client')} ({res['occurrences']} occurrence(s)). {res['summary']}")
         elif kind == "auto_form_teams":
-            res = auto_form_daily_teams(db, target_date)
+            res = auto_form_daily_teams(db, target_date, company_id=company_id)
             summaries.append(res["summary"])
         elif kind == "cleanup_locations":
-            res = await run_location_cleanup(db)
+            res = await run_location_cleanup(db, company_id=company_id)
             summaries.append(res["summary"])
         elif kind == "set_team_start" and act.get("team_id"):
             ensure_snap()
-            t = db.query(Team).filter(Team.id == int(act["team_id"])).first()
+            t = _sc(db.query(Team), Team, company_id).filter(Team.id == int(act["team_id"])).first()
             if t:
                 t.home_zone = str(act.get("start_zone") or "Central").strip()
                 needs_cascade = True
@@ -561,23 +565,23 @@ async def execute_parsed_actions(db: Session, parsed: list[dict], target_date: s
             ensure_snap()
             for k in ("work_start", "work_end", "break_buffer"):
                 if act.get(k) is not None:
-                    row = db.query(AppSetting).filter(AppSetting.key == k).first()
+                    row = _sc(db.query(AppSetting), AppSetting, company_id).filter(AppSetting.key == k).first()
                     if row:
                         row.value = str(int(act[k]))
                     else:
-                        db.add(AppSetting(key=k, value=str(int(act[k]))))
+                        db.add(AppSetting(company_id=company_id, key=k, value=str(int(act[k]))))
             needs_cascade = True
             summaries.append("Updated workday hours / break buffer.")
         elif kind == "rebalance":
-            res = rebalance_schedule(db, target_date, reason="AI Dispatch rebalance")
+            res = rebalance_schedule(db, target_date, reason="AI Dispatch rebalance", company_id=company_id)
             summaries.append(res["summary"])
 
     if low_level_snap is not None:
         db.flush()
         if needs_cascade:
-            for t in db.query(Team).filter(Team.active.is_(True)).all():
+            for t in _sc(db.query(Team), Team, company_id).filter(Team.active.is_(True)).all():
                 _cascade_team_times(db, t, target_date, optimize_route=True)
-        db.add(EventLog(event_type="ai_dispatch", description=" | ".join(summaries) or "AI schedule update", details=low_level_snap))
+        db.add(EventLog(company_id=company_id, event_type="ai_dispatch", description=" | ".join(summaries) or "AI schedule update", details=low_level_snap))
         db.commit()
 
     return {
@@ -585,11 +589,11 @@ async def execute_parsed_actions(db: Session, parsed: list[dict], target_date: s
         "mode": mode,
         "summary": " | ".join(summaries),
         "actions_taken": parsed,
-        "warnings": get_warnings(db, target_date),
+        "warnings": get_warnings(db, target_date, company_id=company_id),
     }
 
 
-async def run_location_cleanup(db: Session) -> dict:
+async def run_location_cleanup(db: Session, company_id: int | None = None) -> dict:
     """
     Use Gemini (if configured) + deterministic rules to clean up Zones/Locations:
     - Fixes obvious typos (e.g. 'Thornhil' -> 'Thornhill', 'Vaughn' -> 'Vaughan')
@@ -598,7 +602,7 @@ async def run_location_cleanup(db: Session) -> dict:
     """
     from app.scheduler import geocode_place
 
-    zones = db.query(Zone).order_by(Zone.id.asc()).all()
+    zones = _sc(db.query(Zone), Zone, company_id).order_by(Zone.id.asc()).all()
     zone_names = [z.name for z in zones]
     if not zone_names:
         return {"ok": True, "changes": 0, "summary": "No locations to clean up."}
@@ -658,23 +662,23 @@ async def run_location_cleanup(db: Session) -> dict:
             continue
         changes += 1
         target = "Central" if new_name == "REMOVE_ADDRESS" or not new_name else new_name
-        for t in db.query(Team).filter(Team.home_zone == old_name).all():
+        for t in _sc(db.query(Team), Team, company_id).filter(Team.home_zone == old_name).all():
             t.home_zone = target
-        for c in db.query(Client).filter(Client.zone == old_name).all():
+        for c in _sc(db.query(Client), Client, company_id).filter(Client.zone == old_name).all():
             if new_name == "REMOVE_ADDRESS" and (not c.address or c.address == "TBD"):
                 c.address = old_name
             c.zone = target
-        for j in db.query(Job).filter(Job.zone == old_name).all():
+        for j in _sc(db.query(Job), Job, company_id).filter(Job.zone == old_name).all():
             if new_name == "REMOVE_ADDRESS" and (not j.address or j.address == "TBD"):
                 j.address = old_name
             j.zone = target
 
-        old_z = db.query(Zone).filter(Zone.name == old_name).first()
+        old_z = _sc(db.query(Zone), Zone, company_id).filter(Zone.name == old_name).first()
         if new_name == "REMOVE_ADDRESS":
             if old_z:
                 db.delete(old_z)
         else:
-            existing_target = db.query(Zone).filter(Zone.name == target).first()
+            existing_target = _sc(db.query(Zone), Zone, company_id).filter(Zone.name == target).first()
             if existing_target and old_z and existing_target.id != old_z.id:
                 db.delete(old_z)
             elif old_z:
@@ -683,6 +687,6 @@ async def run_location_cleanup(db: Session) -> dict:
                 if zc:
                     old_z.lat, old_z.lng = zc
 
-    db.add(EventLog(event_type="cleanup", description=f"Cleaned up locations ({changes} update(s))."))
+    db.add(EventLog(company_id=company_id, event_type="cleanup", description=f"Cleaned up locations ({changes} update(s))."))
     db.commit()
     return {"ok": True, "changes": changes, "summary": f"Cleaned up locations ({changes} fix(es) applied)."}
