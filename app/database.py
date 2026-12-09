@@ -29,6 +29,26 @@ def ensure_schema_migrations() -> None:
                 cols = {col["name"] for col in inspector.get_columns(tbl)}
                 if "company_id" not in cols:
                     conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN company_id INTEGER"))
+        if "app_settings" in tables:
+            as_cols = {col["name"] for col in inspector.get_columns("app_settings")}
+            if "id" not in as_cols:
+                if engine.dialect.name == "postgresql":
+                    conn.execute(text("ALTER TABLE app_settings DROP CONSTRAINT IF EXISTS app_settings_pkey"))
+                    conn.execute(text("ALTER TABLE app_settings ADD COLUMN id SERIAL PRIMARY KEY"))
+                else:
+                    conn.execute(text(
+                        "CREATE TABLE app_settings_new ("
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                        "company_id INTEGER REFERENCES company_accounts(id), "
+                        "key VARCHAR(80) NOT NULL, "
+                        "value TEXT DEFAULT '')"
+                    ))
+                    conn.execute(text(
+                        "INSERT INTO app_settings_new (company_id, key, value) "
+                        "SELECT company_id, key, value FROM app_settings"
+                    ))
+                    conn.execute(text("DROP TABLE app_settings"))
+                    conn.execute(text("ALTER TABLE app_settings_new RENAME TO app_settings"))
         if "jobs" in tables:
             existing_cols = {col["name"] for col in inspector.get_columns("jobs")}
             new_cols = {
