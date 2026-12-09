@@ -319,10 +319,11 @@ def _fallback_parse(text: str, ctx: dict, target_date: str = "") -> tuple[list[d
                     "reason": "Cannot safely haul wheeled mowers",
                 })
     elif any(k in lower for k in ["broke", "broken", "shop", "flat", "unavailable", "no access", "issue", "down", "maintenance"]):
+        is_midday = any(k in lower for k in ["flat", "mid day", "mid-day", "midday", "rest of", "stranded", "on the road", "for the day"])
         for v in ctx["vehicles"]:
             short_v = v["name"].split("(")[0].strip().lower()
             if v["name"].lower() in lower or short_v in lower:
-                actions.append({"action": "vehicle_issue", "vehicle_id": v["id"], "status": "maintenance"})
+                actions.append({"action": "vehicle_issue", "vehicle_id": v["id"], "status": "maintenance", "midday": is_midday})
 
     # 5. Check for adding a job
     if any(k in lower for k in ["add job", "new job", "schedule a", "add a "]):
@@ -422,11 +423,12 @@ async def _llm_parse(text: str, ctx: dict) -> tuple[list[dict] | None, str | Non
         "IMPORTANT REASONING RULES:\n"
         "1. Skills: Prefer teams with the exact required skill first. If NO active team today has the exact skill, NEVER drop/remove the job solely for missing that skill — assign it to the team with the closest related skill (e.g., hedging/pruning for tree_work, maintenance for diagnostic, weekly_service for green_pool, deep_clean for move_out) and explain the reasoning in a note.\n"
         "2. Tomorrow Specialists & Client Approval: Check workers who are off/sick today vs available tomorrow (`tomorrow_date`, `worker_availabilities_tomorrow`). If a specialist with the exact skill is off today but available tomorrow, suggest moving the job to tomorrow in a `note` action and explicitly ask if the client approves — ONLY use `reschedule_job` if the user confirmed the client is okay with moving it.\n"
+        "3. Mid-Day Realism: If a vehicle gets a flat tire or breaks down mid-day / 'for the rest of the day' (or a team already has completed jobs today), set `\"midday\": true` on `vehicle_issue` so the stranded crew does NOT unrealistically teleport into a spare vehicle from the yard — instead their remaining jobs are offloaded to other active crews already out in the field. Do not swap workers across far-apart zones mid-day.\n"
         "You can combine high-level actions AND universal low-level edits:\n"
         '- {"action": "sick_call", "worker_id": <int>}\n'
         '- {"action": "worker_active", "worker_id": <int>}\n'
         '- {"action": "team_delay", "team_id": <int>, "delay_minutes": <int>}\n'
-        '- {"action": "vehicle_issue", "vehicle_id": <int>, "status": "maintenance"}\n'
+        '- {"action": "vehicle_issue", "vehicle_id": <int>, "status": "maintenance", "midday": <bool>}\n'
         '- {"action": "vehicle_restrict", "vehicle_id": <int>, "remove_equipment": [<str>], "restrict_tag": "no_wheeled", "reason": <str>}\n'
         '- {"action": "reassign_job", "job_id": <int>, "team_id": <int|null>, "start_minute": <int|null>, "notes": <str>}\n'
         '- {"action": "reschedule_job", "job_id": <int>, "new_date": "YYYY-MM-DD", "reason": <str>}  (only move a job to another date when the user confirms client approval or requests a date change)\n'
@@ -759,7 +761,14 @@ async def execute_parsed_actions(db: Session, parsed: list[dict], target_date: s
             res = handle_team_delay(db, int(act["team_id"]), int(act.get("delay_minutes", 30)), target_date, company_id=company_id)
             summaries.append(res["summary"])
         elif kind == "vehicle_issue" and act.get("vehicle_id"):
-            res = handle_vehicle_issue(db, int(act["vehicle_id"]), target_date, act.get("status", "maintenance"), company_id=company_id)
+            res = handle_vehicle_issue(
+                db,
+                int(act["vehicle_id"]),
+                target_date,
+                act.get("status", "maintenance"),
+                company_id=company_id,
+                midday=bool(act.get("midday", False)),
+            )
             summaries.append(res["summary"])
         elif kind == "vehicle_restrict" and act.get("vehicle_id"):
             res = handle_vehicle_restriction(

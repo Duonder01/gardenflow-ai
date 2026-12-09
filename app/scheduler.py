@@ -515,7 +515,7 @@ def _cascade_team_times(db: Session, team: Team, target_date: str, optimize_rout
     if optimize_route:
         jobs = _order_team_jobs_by_route(db, team, jobs)
 
-    work_start, _, _, _ = get_schedule_settings(db)
+    work_start, _, _, _ = get_schedule_settings(db, company_id=team.company_id)
     cursor = work_start + (team.delay_minutes or 0)
     last_zone = team.home_zone
     last_coords = _zone_coords(db, team.home_zone)
@@ -882,8 +882,15 @@ def handle_team_delay(db: Session, team_id: int, delay_minutes: int, target_date
     }
 
 
-def handle_vehicle_issue(db: Session, vehicle_id: int, target_date: str, status: str = "maintenance", company_id: int | None = None) -> dict:
-    """Mark a vehicle unavailable, swap in a spare if possible, and rebalance incompatible jobs."""
+def handle_vehicle_issue(
+    db: Session,
+    vehicle_id: int,
+    target_date: str,
+    status: str = "maintenance",
+    company_id: int | None = None,
+    midday: bool = False,
+) -> dict:
+    """Mark a vehicle unavailable; avoid unrealistic mid-day vehicle teleportation and rebalance jobs to active crews."""
     snap = capture_snapshot(db, target_date=target_date, company_id=company_id)
     vehicle = _sc(db.query(Vehicle), Vehicle, company_id).filter(Vehicle.id == vehicle_id).first()
     if not vehicle:
@@ -894,15 +901,34 @@ def handle_vehicle_issue(db: Session, vehicle_id: int, target_date: str, status:
 
     affected_team = vehicle.team
     if affected_team and status != "available":
+        team_jobs_today = [
+            j for j in affected_team.jobs
+            if j.scheduled_date == target_date
+        ]
+        is_midday = midday or any(j.status == "completed" for j in team_jobs_today)
+
         all_vehicles = _sc(db.query(Vehicle), Vehicle, company_id).filter(Vehicle.status == "available").all()
         spare_vehicles = [v for v in all_vehicles if v.team is None]
-        spare = next((v for v in spare_vehicles if v.vehicle_type == vehicle.vehicle_type), None)
+        crew_count = len(active_workers(affected_team))
+        fitting_spares = [v for v in spare_vehicles if v.capacity == 0 or v.capacity >= crew_count]
+        spare = next((v for v in fitting_spares if v.vehicle_type == vehicle.vehicle_type), None)
+        if not spare and fitting_spares:
+            spare = fitting_spares[0]
         if not spare and spare_vehicles:
-            spare = spare_vehicles[0]
+            spare = next((v for v in spare_vehicles if v.vehicle_type == vehicle.vehicle_type), spare_vehicles[0])
 
-        if spare:
+        if is_midday:
+            # Realistic mid-day check: stranded crews cannot seamlessly teleport into a spare truck mid-route.
+            affected_team.vehicle_id = None
+            spare_note = f" (Spare {spare.name} is at the yard if you manually dispatch a replacement.)" if spare else ""
+            actions.append(
+                f"Mid-day breakdown: {affected_team.name} cannot seamlessly switch vehicles mid-route — "
+                f"sidelining {affected_team.name} for the rest of the day and moving remaining jobs to active crews.{spare_note}"
+            )
+        elif spare:
             affected_team.vehicle_id = spare.id
-            actions.append(f"Swapped {affected_team.name} onto spare vehicle: {spare.name}.")
+            affected_team.delay_minutes = (affected_team.delay_minutes or 0) + 15
+            actions.append(f"Swapped {affected_team.name} onto spare vehicle: {spare.name} (+15m tool-transfer buffer).")
         else:
             affected_team.vehicle_id = None
             actions.append(f"No spare vehicle available for {affected_team.name}.")

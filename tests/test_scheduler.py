@@ -789,3 +789,48 @@ def test_skill_fallback_and_tomorrow_specialist_suggestion(db):
     assert job.status == "scheduled"
     assert job.assigned_team_id == t2.id
     assert any("Sam Specialist" in w["message"] and "2026-12-09" in w["message"] for w in res["warnings"])
+
+
+def test_midday_vehicle_breakdown_does_not_teleport_spare(db):
+    from app.models import CompanyAccount
+
+    co = CompanyAccount(company_name="MiddayCo", email="midday@test.com", password_hash="x", industry="landscaping")
+    db.add(co)
+    db.flush()
+
+    v1 = Vehicle(company_id=co.id, name="Truck 1", vehicle_type="truck", capacity=4, status="available")
+    v2 = Vehicle(company_id=co.id, name="Truck 2", vehicle_type="truck", capacity=4, status="available")
+    spare = Vehicle(company_id=co.id, name="Spare Truck", vehicle_type="truck", capacity=4, status="available")
+    db.add_all([v1, v2, spare])
+    db.flush()
+
+    t1 = Team(company_id=co.id, name="Team 1", home_zone="Central", vehicle_id=v1.id, active=True)
+    t2 = Team(company_id=co.id, name="Team 2", home_zone="Central", vehicle_id=v2.id, active=True)
+    db.add_all([t1, t2])
+    db.flush()
+
+    db.add_all([
+        Worker(company_id=co.id, name="A1", team_id=t1.id, can_drive=True, status="active", skills="mowing"),
+        Worker(company_id=co.id, name="B1", team_id=t2.id, can_drive=True, status="active", skills="mowing"),
+    ])
+    j_done = Job(
+        company_id=co.id, client_name="Done Job", address="1 Main", zone="Central",
+        job_type="mowing", duration_minutes=60, required_workers=1, required_vehicle_type="truck",
+        scheduled_date="2026-12-08", assigned_team_id=t1.id, start_minute=480, status="completed",
+    )
+    j_rem = Job(
+        company_id=co.id, client_name="Afternoon Job", address="2 Main", zone="Central",
+        job_type="mowing", duration_minutes=60, required_workers=1, required_vehicle_type="truck",
+        scheduled_date="2026-12-08", assigned_team_id=t1.id, start_minute=540, status="scheduled",
+    )
+    db.add_all([j_done, j_rem])
+    db.commit()
+
+    res = asyncio.run(process_dispatch_command(db, "Truck 1 got a flat tire and can't run for the rest of the day", "2026-12-08", company_id=co.id))
+    assert res["ok"] is True
+    db.refresh(t1)
+    db.refresh(j_rem)
+    # Team 1 must NOT teleport onto Spare Truck mid-day; remaining job moves to active Team 2
+    assert t1.vehicle_id is None
+    assert j_rem.assigned_team_id == t2.id
+    assert "Mid-day breakdown" in res["summary"]
