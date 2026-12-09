@@ -400,9 +400,11 @@ async def _llm_parse(text: str, ctx: dict) -> tuple[list[dict] | None, str | Non
     """Use Gemini or OpenAI if an API key is configured; return (actions, error_reason)."""
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
     openai_key = os.getenv("OPENAI_API_KEY", "").strip().strip('"').strip("'")
-    custom_url = os.getenv("CUSTOM_AI_URL", "").strip().rstrip("/")
-    custom_key = os.getenv("CUSTOM_AI_KEY", "").strip()
-    custom_model = os.getenv("CUSTOM_AI_MODEL", "qwen2.5:7b").strip()
+    custom_url = os.getenv("CUSTOM_AI_URL", "").strip().strip('"').strip("'").rstrip("/")
+    custom_key = os.getenv("CUSTOM_AI_KEY", "").strip().strip('"').strip("'")
+    if custom_key.lower().startswith("bearer "):
+        custom_key = custom_key[7:].strip()
+    custom_model = os.getenv("CUSTOM_AI_MODEL", "qwen2.5:7b").strip().strip('"').strip("'")
     if not gemini_key and not openai_key and not custom_url:
         return None, "No external AI key configured (using built-in dispatch parser)"
 
