@@ -315,12 +315,12 @@ def _fallback_parse(text: str, ctx: dict, target_date: str = "") -> tuple[list[d
     return actions, None
 
 
-async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
-    """Use Gemini or OpenAI if an API key is configured; return None to fall back."""
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-    openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+async def _llm_parse(text: str, ctx: dict) -> tuple[list[dict] | None, str | None]:
+    """Use Gemini or OpenAI if an API key is configured; return (actions, error_reason)."""
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
+    openai_key = os.getenv("OPENAI_API_KEY", "").strip().strip('"').strip("'")
     if not gemini_key and not openai_key:
-        return None
+        return None, "No GEMINI_API_KEY configured on server"
 
     system_prompt = (
         "You are an intelligent AI dispatcher for a field-service company. "
@@ -369,10 +369,21 @@ async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
                 return [data]
         return None
 
+    def _extract_json(raw: str):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE).strip()
+        try:
+            return json.loads(cleaned)
+        except Exception:
+            m = re.search(r"(\[.*\]|\{.*\})", cleaned, flags=re.S)
+            if m:
+                return json.loads(m.group(1))
+            raise
+
+    last_err: str | None = None
     try:
         async with httpx.AsyncClient(timeout=25.0) as client:
             if gemini_key:
-                for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
+                for model_name in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"):
                     try:
                         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}"
                         payload = {
@@ -380,13 +391,23 @@ async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
                             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
                         }
                         resp = await client.post(url, json=payload)
-                        resp.raise_for_status()
-                        raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-                        raw = re.sub(r"^```json\s*|\s*```$", "", raw)
-                        unwrapped = _unwrap(json.loads(raw))
+                        if resp.status_code >= 400:
+                            err_detail = ""
+                            try:
+                                err_detail = resp.json().get("error", {}).get("message", "")[:120]
+                            except Exception:
+                                err_detail = resp.text[:120]
+                            last_err = f"Gemini ({model_name}) HTTP {resp.status_code}: {err_detail}"
+                            continue
+                        data = resp.json()
+                        parts = data["candidates"][0]["content"]["parts"]
+                        raw = "".join(p.get("text", "") for p in parts).strip()
+                        unwrapped = _unwrap(_extract_json(raw))
                         if unwrapped is not None:
-                            return unwrapped
-                    except Exception:
+                            return unwrapped, None
+                        last_err = f"Gemini ({model_name}) returned unexpected JSON shape"
+                    except Exception as exc:
+                        last_err = f"Gemini ({model_name}) error: {str(exc)[:120]}"
                         continue
 
             if openai_key:
@@ -403,18 +424,19 @@ async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
                 resp = await client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
                 raw = resp.json()["choices"][0]["message"]["content"].strip()
-                raw = re.sub(r"^```json\s*|\s*```$", "", raw)
-                return _unwrap(json.loads(raw))
-    except Exception:
-        return None
+                unwrapped = _unwrap(_extract_json(raw))
+                if unwrapped is not None:
+                    return unwrapped, None
+    except Exception as exc:
+        last_err = f"LLM error: {str(exc)[:120]}"
 
-    return None
+    return None, last_err
 
 
 async def process_dispatch_command(db: Session, text: str, target_date: str, company_id: int | None = None) -> dict:
     """Parse a natural-language dispatch command and execute the corresponding schedule updates."""
     ctx = _build_context(db, target_date, company_id=company_id)
-    parsed = await _llm_parse(text, ctx)
+    parsed, llm_err = await _llm_parse(text, ctx)
     mode = "llm"
     clarification = None
     if parsed is None:
@@ -430,10 +452,11 @@ async def process_dispatch_command(db: Session, text: str, target_date: str, com
         }
 
     if not parsed:
+        diag = f" (AI status: {llm_err})" if llm_err else ""
         return {
             "ok": False,
             "mode": mode,
-            "summary": "I couldn't match a specific worker, team, vehicle, or job in that message. Try naming the person (e.g. 'Carlos is sick'), team ('Team Alpha is 30 min late'), vehicle ('Truck 2 is in the shop'), or 'rain out today'.",
+            "summary": f"I couldn't match a specific worker, team, vehicle, or job in that message.{diag} Try naming the person (e.g. 'Sam is sick'), team ('Team 1 is 30 min late'), vehicle ('Van 1 is in the shop'), or 'postpone today'.",
             "actions_taken": [],
         }
 
