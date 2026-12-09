@@ -89,8 +89,14 @@ def _build_context(db: Session, target_date: str | None = None, company_id: int 
                 "assigned_team_id": j.assigned_team_id,
                 "required_workers": j.required_workers,
                 "required_vehicle_type": j.required_vehicle_type,
+                "required_equipment": j.required_equipment,
+                "required_skill": j.required_skill,
+                "priority": j.priority,
                 "window_start": j.window_start,
                 "window_end": j.window_end,
+                "building_type": j.building_type,
+                "access_code": j.access_code,
+                "client_present": j.client_present,
                 "notes": j.notes,
                 "status": j.status,
             }
@@ -331,8 +337,13 @@ async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
         '- {"action": "vehicle_restrict", "vehicle_id": <int>, "remove_equipment": [<str>], "restrict_tag": "no_wheeled", "reason": <str>}\n'
         '- {"action": "reassign_job", "job_id": <int>, "team_id": <int|null>, "start_minute": <int|null>, "notes": <str>}\n'
         '- {"action": "reschedule_job", "job_id": <int>, "new_date": "YYYY-MM-DD", "reason": <str>}  (only move a job to another date when the user confirms client approval or requests a date change)\n'
+        '- {"action": "update_job", "job_id": <int>, "duration_minutes": <int|null>, "required_workers": <int|null>, "required_skill": <str|null>, "zone": <str|null>, "address": <str|null>, "job_type": <str|null>, "priority": <str|null>, "window_start": <int|null>, "window_end": <int|null>, "required_vehicle_type": <str|null>, "required_equipment": <str|null>, "building_type": <str|null>, "access_code": <str|null>, "client_present": <str|null>, "notes": <str|null>}\n'
+        '- {"action": "complete_job", "job_id": <int>}\n'
+        '- {"action": "delete_job", "job_id": <int>, "reason": <str>}  (use when a client cancels or a job must be removed)\n'
         '- {"action": "update_job_constraints", "job_id": <int>, "window_start": <int|null>, "window_end": <int|null>, "required_vehicle_type": <str|null>, "required_equipment": <str|null>, "notes": <str>}\n'
         '- {"action": "move_worker", "worker_id": <int>, "team_id": <int|null>, "status": "active"|"sick"|"off"}\n'
+        '- {"action": "update_worker", "worker_id": <int>, "skills": <str|null>, "can_drive": <bool|null>}\n'
+        '- {"action": "toggle_team", "team_id": <int>, "active": <bool>}\n'
         '- {"action": "set_worker_availability", "worker_id": <int>, "date": "YYYY-MM-DD", "available_from": <int|null>, "available_until": <int|null>, "note": <str>}  (use when a worker has limited hours on a specific future or current date, e.g. until 13:30 = 810)\n'
         '- {"action": "assign_vehicle", "team_id": <int>, "vehicle_id": <int|null>, "status": "available"|"maintenance"}\n'
         '- {"action": "add_job", "client_name": <str>, "address": <str>, "zone": <str>, "job_type": <str>, "duration_minutes": <int>, "required_workers": <int>, "required_vehicle_type": "any"|"truck"|"van", "required_equipment": <str>, "required_skill": <str>, "recurrence": "none"|"weekly"|"biweekly"|"monthly"|"yearly", "building_type": <str>, "access_code": <str>, "client_present": <str>, "notes": <str>, "priority": "normal"|"high"|"vip"}\n'
@@ -351,22 +362,32 @@ async def _llm_parse(text: str, ctx: dict) -> list[dict] | None:
     def _unwrap(data):
         if isinstance(data, list):
             return data
-        if isinstance(data, dict) and isinstance(data.get("actions"), list):
-            return data["actions"]
+        if isinstance(data, dict):
+            if isinstance(data.get("actions"), list):
+                return data["actions"]
+            if "action" in data:
+                return [data]
         return None
 
     try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
+        async with httpx.AsyncClient(timeout=25.0) as client:
             if gemini_key:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_key}"
-                payload = {
-                    "contents": [{"parts": [{"text": f"{system_prompt}\n\nUser: {text}"}]}],
-                    "generationConfig": {"responseMimeType": "application/json"},
-                }
-                resp = await client.post(url, json=payload)
-                resp.raise_for_status()
-                raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-                return _unwrap(json.loads(raw))
+                for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
+                    try:
+                        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}"
+                        payload = {
+                            "contents": [{"parts": [{"text": f"{system_prompt}\n\nUser: {text}"}]}],
+                            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+                        }
+                        resp = await client.post(url, json=payload)
+                        resp.raise_for_status()
+                        raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                        raw = re.sub(r"^```json\s*|\s*```$", "", raw)
+                        unwrapped = _unwrap(json.loads(raw))
+                        if unwrapped is not None:
+                            return unwrapped
+                    except Exception:
+                        continue
 
             if openai_key:
                 url = "https://api.openai.com/v1/chat/completions"
@@ -526,15 +547,51 @@ async def execute_parsed_actions(db: Session, parsed: list[dict], target_date: s
                 rebalance_schedule(db, new_date, reason=f"Rescheduled {j.client_name} from {old_date}", snap=low_level_snap, company_id=company_id)
                 needs_cascade = True
                 summaries.append(f"Moved {j.client_name} from {old_date} to {new_date} and optimized {new_date}.")
-        elif kind == "update_job_constraints" and act.get("job_id"):
+        elif kind in ("update_job", "update_job_constraints") and act.get("job_id"):
             ensure_snap()
             j = _sc(db.query(Job), Job, company_id).filter(Job.id == int(act["job_id"])).first()
             if j:
-                for field in ["window_start", "window_end", "required_vehicle_type", "required_equipment", "notes"]:
+                for field in [
+                    "duration_minutes", "required_workers", "required_skill", "zone", "address",
+                    "job_type", "priority", "window_start", "window_end", "required_vehicle_type",
+                    "required_equipment", "building_type", "access_code", "client_present", "notes",
+                ]:
                     if field in act and act[field] is not None:
                         setattr(j, field, act[field])
                 needs_cascade = True
-                summaries.append(f"Updated constraints for {j.client_name}.")
+                summaries.append(f"Updated {j.client_name}.")
+        elif kind == "complete_job" and act.get("job_id"):
+            ensure_snap()
+            j = _sc(db.query(Job), Job, company_id).filter(Job.id == int(act["job_id"])).first()
+            if j:
+                j.status = "completed"
+                summaries.append(f"Marked {j.client_name} as completed.")
+        elif kind == "delete_job" and act.get("job_id"):
+            ensure_snap()
+            j = _sc(db.query(Job), Job, company_id).filter(Job.id == int(act["job_id"])).first()
+            if j:
+                cname = j.client_name
+                db.delete(j)
+                needs_cascade = True
+                summaries.append(f"Removed {cname} ({act.get('reason', 'cancelled')}).")
+        elif kind == "update_worker" and act.get("worker_id"):
+            ensure_snap()
+            w = _sc(db.query(Worker), Worker, company_id).filter(Worker.id == int(act["worker_id"])).first()
+            if w:
+                if act.get("skills") is not None:
+                    w.skills = str(act["skills"])
+                if act.get("can_drive") is not None:
+                    w.can_drive = bool(act["can_drive"])
+                needs_cascade = True
+                summaries.append(f"Updated worker {w.name}.")
+        elif kind == "toggle_team" and act.get("team_id"):
+            ensure_snap()
+            t = _sc(db.query(Team), Team, company_id).filter(Team.id == int(act["team_id"])).first()
+            if t:
+                t.active = bool(act.get("active", True))
+                db.flush()
+                rebalance_schedule(db, target_date, reason=f"{'Activated' if t.active else 'Paused'} {t.name}", snap=low_level_snap, company_id=company_id)
+                summaries.append(f"{'Activated' if t.active else 'Paused'} {t.name}.")
         elif kind == "team_delay" and act.get("team_id"):
             res = handle_team_delay(db, int(act["team_id"]), int(act.get("delay_minutes", 30)), target_date, company_id=company_id)
             summaries.append(res["summary"])
