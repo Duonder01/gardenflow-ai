@@ -331,8 +331,11 @@ async def auth_register(body: RegisterIn, response: Response, db: Session = Depe
         raise HTTPException(status_code=400, detail="Please enter your company name.")
     if "@" not in email or "." not in email.split("@")[-1]:
         raise HTTPException(status_code=400, detail="Please enter a valid email address.")
-    if len(pw) < 4:
-        raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
+    if len(pw) < 6 or not any(c.isdigit() for c in pw) or not any(not c.isalnum() for c in pw):
+        raise HTTPException(
+            status_code=400,
+            detail="Password must be at least 6 characters and include at least 1 number and 1 symbol.",
+        )
 
     if db.query(CompanyAccount).filter(CompanyAccount.email == email).first():
         raise HTTPException(status_code=400, detail="An account with that email already exists.")

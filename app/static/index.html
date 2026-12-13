@@ -506,6 +506,31 @@
       0% { transform: translateX(-100%); }
       100% { transform: translateX(300%); }
     }
+    .pw-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .pw-wrap input {
+      width: 100%;
+      padding-right: 38px;
+    }
+    .pw-eye {
+      position: absolute;
+      right: 6px;
+      background: transparent;
+      border: none;
+      padding: 4px 6px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 5px;
+    }
+    .pw-eye:hover:not(:disabled) {
+      background: #f1f5f9;
+      color: var(--text);
+    }
     @media (max-width: 640px) {
       header { padding: 10px 14px; }
       .tabs-bar { padding: 0 12px; }
@@ -538,7 +563,14 @@
 
       <div id="login-form" class="form-grid">
         <label class="full">Email <input id="login-email" type="email" placeholder="you@company.com" onkeydown="if(event.key==='Enter') submitLogin()" /></label>
-        <label class="full">Password <input id="login-pw" type="password" placeholder="••••••••" onkeydown="if(event.key==='Enter') submitLogin()" /></label>
+        <label class="full">Password
+          <div class="pw-wrap">
+            <input id="login-pw" type="password" placeholder="••••••••" onkeydown="if(event.key==='Enter') submitLogin()" />
+            <button type="button" class="pw-eye" aria-label="Show password" onclick="togglePasswordVisibility('login-pw', this)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </label>
         <div class="full" style="margin-top:4px;">
           <button class="primary" style="width:100%;padding:10px;" onclick="submitLogin()">Sign In</button>
         </div>
@@ -557,7 +589,14 @@
           </select>
         </label>
         <label class="full">Work Email <input id="reg-email" type="email" placeholder="you@company.com" /></label>
-        <label class="full">Password <input id="reg-pw" type="password" placeholder="At least 4 characters" /></label>
+        <label class="full">Password
+          <div class="pw-wrap">
+            <input id="reg-pw" type="password" placeholder="Min 6 chars, 1 number &amp; 1 symbol" onkeydown="if(event.key==='Enter') submitRegister()" />
+            <button type="button" class="pw-eye" aria-label="Show password" onclick="togglePasswordVisibility('reg-pw', this)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </label>
         <label id="reg-gum-wrap" class="full" style="display:none;">Gumroad License Key <input id="reg-gum" placeholder="XXXXXXXX-XXXXXXXX-..." /></label>
         <div class="full" style="margin-top:4px;">
           <button class="primary" style="width:100%;padding:10px;" onclick="submitRegister()">Create Company Account</button>
@@ -1113,8 +1152,24 @@
       }
     }
 
+    function togglePasswordVisibility(inputId, btn) {
+      const inp = document.getElementById(inputId);
+      if (!inp) return;
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      btn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+      btn.innerHTML = show
+        ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'
+        : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+    }
+
     async function submitRegister() {
       document.getElementById("auth-err").textContent = "";
+      const pw = document.getElementById("reg-pw").value.trim();
+      if (pw.length < 6 || !/\d/.test(pw) || !/[^a-zA-Z0-9]/.test(pw)) {
+        document.getElementById("auth-err").textContent = "Password must be at least 6 characters and include at least 1 number and 1 symbol.";
+        return;
+      }
       try {
         await api("/api/auth/register", {
           method: "POST",
