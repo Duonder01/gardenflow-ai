@@ -882,6 +882,15 @@
               </label>
               <button class="primary small" onclick="saveScheduleSettings()">Save &amp; Re-Optimize</button>
             </div>
+            <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:0.84rem;">
+              <label style="flex:1;min-width:260px;display:flex;align-items:center;gap:8px;">
+                <span style="white-space:nowrap;font-weight:600;">Auto-Sync Feed (.ics):</span>
+                <input id="cfg-feed-url" type="url" placeholder="Paste Jobber / LMN / Google Calendar .ics URL..." style="flex:1;padding:6px 10px;border:1px solid var(--border);border-radius:7px;" />
+              </label>
+              <button class="primary small" onclick="saveCalendarFeed()">Save &amp; Sync</button>
+              <button class="small" onclick="syncCalendarNow()">Sync Now</button>
+            </div>
+            <div style="font-size:0.75rem;color:var(--muted);margin-top:4px;">When set, FieldFlow automatically pulls new visits for the selected day whenever you load the board.</div>
           </div>
 
           <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
@@ -1999,6 +2008,11 @@
       if (boardData.industry) {
         document.getElementById("cfg-industry").value = boardData.industry;
       }
+      const feedInp = document.getElementById("cfg-feed-url");
+      if (feedInp) feedInp.value = boardData.calendar_feed_url || "";
+      if (boardData.calendar_sync && boardData.calendar_sync.added > 0) {
+        showAIResponse(boardData.calendar_sync.message);
+      }
       if (boardData.industry_profile && boardData.industry_profile.default_skills) {
         const skInp = document.getElementById("new-worker-skills");
         if (!skInp.value) skInp.value = boardData.industry_profile.default_skills;
@@ -2380,6 +2394,21 @@
           </div>
         `;
       }).join("");
+    }
+
+    async function saveCalendarFeed() {
+      const feed_url = document.getElementById("cfg-feed-url").value.trim();
+      const res = await api("/api/integrations/calendar-feed", {
+        method: "POST",
+        body: JSON.stringify({ feed_url, target_date: currentDate() }),
+      });
+      showAIResponse(res.message || "Calendar feed saved.", res.ok === false);
+      await loadBoard();
+    }
+    async function syncCalendarNow() {
+      const res = await api(`/api/integrations/calendar-sync?target_date=${currentDate()}`, { method: "POST" });
+      showAIResponse(res.message || "Calendar synced.", res.ok === false);
+      await loadBoard();
     }
 
     initApp();

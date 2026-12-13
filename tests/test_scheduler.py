@@ -897,3 +897,82 @@ def test_forgot_password_email_code_and_reset(tmp_path, monkeypatch):
         assert client.post("/api/auth/login", json={"email": "user@resetco.com", "password": "NewPass2!"}).status_code == 200
     finally:
         app.dependency_overrides.clear()
+
+
+def test_automatic_ics_calendar_feed_sync_on_board_load(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.database import Base, get_db
+    from app.main import app
+    import app.ics_sync as ics_mod
+
+    db_path = tmp_path / "test_ics.db"
+    engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
+    TestSession = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    Base.metadata.create_all(bind=engine)
+
+    def override_get_db():
+        s = TestSession()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    sample_ics = (
+        "BEGIN:VCALENDAR\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:jobber-visit-101\r\n"
+        "DTSTART:20261214T090000\r\n"
+        "DTEND:20261214T103000\r\n"
+        "SUMMARY:Maple Estates - Mowing\r\n"
+        "LOCATION:45 Maple Rd, Thornhill\r\n"
+        "DESCRIPTION:Gate code 1234\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\n"
+        "UID:jobber-visit-102\r\n"
+        "DTSTART:20261215T110000\r\n"
+        "DTEND:20261215T120000\r\n"
+        "SUMMARY:Tomorrow Client\r\n"
+        "LOCATION:99 Pine St\r\n"
+        "END:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+    )
+
+    class FakeResp:
+        text = sample_ics
+        def raise_for_status(self): pass
+
+    monkeypatch.setattr(ics_mod.httpx, "get", lambda *a, **kw: FakeResp())
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        client = TestClient(app)
+        assert client.post("/api/auth/register", json={"company_name": "SyncCo", "email": "sync@co.com", "password": "Pass123!"}).status_code == 200
+        client.post("/api/setup", json={
+            "industry": "landscaping",
+            "zones": ["Thornhill"],
+            "vehicles": [{"name": "Truck 1", "vehicle_type": "truck", "capacity": 4}],
+            "workers": [
+                {"name": "Driver A", "can_drive": True, "skills": "mowing"},
+                {"name": "Crew B", "can_drive": False, "skills": "mowing"},
+            ],
+        })
+        client.post("/api/teams/auto-form?target_date=2026-12-14")
+
+        # Save feed URL & sync
+        r_save = client.post("/api/integrations/calendar-feed", json={"feed_url": "https://getjobber.com/cal/test.ics", "target_date": "2026-12-14"})
+        assert r_save.status_code == 200
+        assert r_save.json()["added"] == 1
+
+        # Loading board on another day auto-syncs that day's visit without duplicating
+        board = client.get("/api/board?target_date=2026-12-15").json()
+        assert len(board["jobs"]) == 1
+        assert board["jobs"][0]["client_name"] == "Tomorrow Client"
+
+        # Reloading same day does NOT duplicate
+        board2 = client.get("/api/board?target_date=2026-12-14").json()
+        assert len(board2["jobs"]) == 1
+        assert board2["jobs"][0]["client_name"] == "Maple Estates - Mowing"
+        assert board2["jobs"][0]["zone"] == "Thornhill"
+    finally:
+        app.dependency_overrides.clear()

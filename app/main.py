@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from app.ai_dispatch import process_dispatch_command, run_location_cleanup
 from app.database import Base, engine, ensure_schema_migrations, get_db
 from app.gumroad import verify_gumroad_license
+from app.ics_sync import sync_calendar_feed
 from app.industries import INDUSTRY_PROFILES, get_industry_profile
 from app.models import (
     AppSetting,
@@ -662,6 +663,8 @@ def get_board(
 ):
     cid = company.id
     d = target_date or date.today().isoformat()
+    sync_info = sync_calendar_feed(db, company, d, force=False)
+    feed_row = _sc(db.query(AppSetting), AppSetting, cid).filter(AppSetting.key == "calendar_feed_url").first()
     teams = _sc(db.query(Team), Team, cid).order_by(Team.id.asc()).all()
     vehicles = _sc(db.query(Vehicle), Vehicle, cid).order_by(Vehicle.id.asc()).all()
     workers = _sc(db.query(Worker), Worker, cid).order_by(Worker.id.asc()).all()
@@ -704,6 +707,8 @@ def get_board(
         "all_industries": INDUSTRY_PROFILES,
         "needs_setup": len(teams) == 0 and len(workers) == 0 and len(vehicles) == 0,
         "can_undo": can_undo,
+        "calendar_feed_url": (feed_row.value or "") if feed_row else "",
+        "calendar_sync": sync_info,
         "settings": {"work_start": ws, "work_end": we, "break_buffer": bb},
         "zones": all_zones,
         "clients": [
@@ -902,6 +907,39 @@ def api_rebalance(
 @app.post("/api/undo")
 def api_undo(company: CompanyAccount = Depends(get_current_company), db: Session = Depends(get_db)):
     return undo_last_change(db, company_id=company.id)
+
+
+class CalendarFeedIn(BaseModel):
+    feed_url: str = ""
+    target_date: Optional[str] = None
+
+
+@app.post("/api/integrations/calendar-feed")
+def save_calendar_feed(
+    body: CalendarFeedIn,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    cid = company.id
+    url_val = (body.feed_url or "").strip()[:500]
+    row = _sc(db.query(AppSetting), AppSetting, cid).filter(AppSetting.key == "calendar_feed_url").first()
+    if row:
+        row.value = url_val
+    else:
+        db.add(AppSetting(company_id=cid, key="calendar_feed_url", value=url_val))
+    db.commit()
+    d = body.target_date or date.today().isoformat()
+    return sync_calendar_feed(db, company, d, force=True)
+
+
+@app.post("/api/integrations/calendar-sync")
+def force_calendar_sync(
+    target_date: Optional[str] = None,
+    company: CompanyAccount = Depends(get_current_company),
+    db: Session = Depends(get_db),
+):
+    d = target_date or date.today().isoformat()
+    return sync_calendar_feed(db, company, d, force=True)
 
 
 @app.post("/api/rain-out")

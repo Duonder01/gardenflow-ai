@@ -56,6 +56,7 @@ def ensure_schema_migrations() -> None:
                 "building_type": "VARCHAR(60) DEFAULT ''",
                 "access_code": "VARCHAR(120) DEFAULT ''",
                 "client_present": "VARCHAR(60) DEFAULT ''",
+                "external_uid": "VARCHAR(160) DEFAULT ''",
                 "lat": "FLOAT",
                 "lng": "FLOAT",
             }

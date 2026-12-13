@@ -139,6 +139,7 @@ class Job(Base):
     building_type = Column(String(60), default="")
     access_code = Column(String(120), default="")
     client_present = Column(String(60), default="")
+    external_uid = Column(String(160), default="")
     notes = Column(Text, default="")
 
     team = relationship("Team", back_populates="jobs")
