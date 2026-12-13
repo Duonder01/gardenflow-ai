@@ -839,3 +839,61 @@ def test_midday_vehicle_breakdown_does_not_teleport_spare(db):
     assert t1.vehicle_id is None
     assert j_rem.assigned_team_id == t2.id
     assert "Mid-day breakdown" in res["summary"]
+
+
+def test_forgot_password_email_code_and_reset(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.database import Base, get_db
+    import app.main as main_mod
+    from app.main import app
+
+    db_path = tmp_path / "test_reset.db"
+    engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
+    TestSession = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    Base.metadata.create_all(bind=engine)
+
+    def override_get_db():
+        s = TestSession()
+        try:
+            yield s
+        finally:
+            s.close()
+
+    sent_codes = []
+
+    async def fake_send_email(to_email: str, code: str):
+        sent_codes.append((to_email, code))
+
+    monkeypatch.setattr(main_mod, "_send_reset_email", fake_send_email)
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        client = TestClient(app)
+        assert client.post("/api/auth/register", json={"company_name": "ResetCo", "email": "user@resetco.com", "password": "OldPass1!"}).status_code == 200
+        client.post("/api/auth/logout")
+
+        # Unknown email rejected
+        assert client.post("/api/auth/forgot-password", json={"email": "missing@resetco.com"}).status_code == 404
+
+        # Valid email sends code
+        r_forgot = client.post("/api/auth/forgot-password", json={"email": "user@resetco.com"})
+        assert r_forgot.status_code == 200
+        assert len(sent_codes) == 1
+        code = sent_codes[0][1]
+
+        # Wrong code rejected
+        assert client.post("/api/auth/verify-reset-code", json={"email": "user@resetco.com", "code": "000000"}).status_code == 400
+        # Valid code verified
+        assert client.post("/api/auth/verify-reset-code", json={"email": "user@resetco.com", "code": code}).status_code == 200
+
+        # Mismatched or weak passwords rejected
+        assert client.post("/api/auth/reset-password", json={"email": "user@resetco.com", "code": code, "password": "NewPass1!", "confirm_password": "Other1!"}).status_code == 400
+        assert client.post("/api/auth/reset-password", json={"email": "user@resetco.com", "code": code, "password": "weak", "confirm_password": "weak"}).status_code == 400
+
+        # Valid reset succeeds and allows login with new password
+        assert client.post("/api/auth/reset-password", json={"email": "user@resetco.com", "code": code, "password": "NewPass2!", "confirm_password": "NewPass2!"}).status_code == 200
+        assert client.post("/api/auth/login", json={"email": "user@resetco.com", "password": "OldPass1!"}).status_code == 401
+        assert client.post("/api/auth/login", json={"email": "user@resetco.com", "password": "NewPass2!"}).status_code == 200
+    finally:
+        app.dependency_overrides.clear()

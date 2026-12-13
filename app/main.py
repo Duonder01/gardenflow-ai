@@ -8,10 +8,13 @@ import json
 import os
 import re
 import secrets
-from datetime import date, datetime
+import smtplib
+from datetime import date, datetime, timedelta, timezone
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Optional
 
+import httpx
 from dotenv import load_dotenv
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -30,6 +33,7 @@ from app.models import (
     EventLog,
     Feedback,
     Job,
+    PasswordResetCode,
     Team,
     Vehicle,
     Worker,
@@ -322,6 +326,77 @@ def auth_config(gf_session: Optional[str] = Cookie(default=None), db: Session = 
     }
 
 
+def _validate_password_strength(pw: str) -> None:
+    if len(pw) < 6 or not any(c.isdigit() for c in pw) or not any(not c.isalnum() for c in pw):
+        raise HTTPException(
+            status_code=400,
+            detail="Password must be at least 6 characters and include at least 1 number and 1 symbol.",
+        )
+
+
+async def _send_reset_email(to_email: str, code: str) -> None:
+    """Send password reset verification code via Resend API or SMTP."""
+    subject = "FieldFlow Password Reset Code"
+    body_text = (
+        f"Your FieldFlow verification code is: {code}\n\n"
+        "This code expires in 15 minutes. If you did not request a password reset, you can ignore this email."
+    )
+
+    resend_key = os.getenv("RESEND_API_KEY", "").strip()
+    if resend_key:
+        from_addr = os.getenv("RESEND_FROM", "FieldFlow <onboarding@resend.dev>").strip()
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
+                json={"from": from_addr, "to": [to_email], "subject": subject, "text": body_text},
+            )
+            if resp.status_code >= 400:
+                raise HTTPException(status_code=502, detail=f"Could not send reset email ({resp.status_code}).")
+        return
+
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    smtp_user = os.getenv("SMTP_USER", "").strip()
+    smtp_pass = os.getenv("SMTP_PASS", "").strip()
+    if smtp_host and smtp_user and smtp_pass:
+        smtp_port = int(os.getenv("SMTP_PORT", "587"))
+        smtp_from = os.getenv("SMTP_FROM", smtp_user).strip()
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = smtp_from
+        msg["To"] = to_email
+        msg.set_content(body_text)
+        try:
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
+                server.starttls()
+                server.login(smtp_user, smtp_pass)
+                server.send_message(msg)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Failed to send reset email: {str(exc)[:100]}")
+        return
+
+    raise HTTPException(
+        status_code=503,
+        detail="Email service is not configured on the server yet. Set RESEND_API_KEY or SMTP_HOST/SMTP_USER/SMTP_PASS in Render.",
+    )
+
+
+class ForgotPasswordIn(BaseModel):
+    email: str
+
+
+class VerifyResetCodeIn(BaseModel):
+    email: str
+    code: str
+
+
+class ResetPasswordIn(BaseModel):
+    email: str
+    code: str
+    password: str
+    confirm_password: str
+
+
 @app.post("/api/auth/register")
 async def auth_register(body: RegisterIn, response: Response, db: Session = Depends(get_db)):
     cname = (body.company_name or "").strip()
@@ -331,11 +406,7 @@ async def auth_register(body: RegisterIn, response: Response, db: Session = Depe
         raise HTTPException(status_code=400, detail="Please enter your company name.")
     if "@" not in email or "." not in email.split("@")[-1]:
         raise HTTPException(status_code=400, detail="Please enter a valid email address.")
-    if len(pw) < 6 or not any(c.isdigit() for c in pw) or not any(not c.isalnum() for c in pw):
-        raise HTTPException(
-            status_code=400,
-            detail="Password must be at least 6 characters and include at least 1 number and 1 symbol.",
-        )
+    _validate_password_strength(pw)
 
     if db.query(CompanyAccount).filter(CompanyAccount.email == email).first():
         raise HTTPException(status_code=400, detail="An account with that email already exists.")
@@ -372,6 +443,86 @@ async def auth_register(body: RegisterIn, response: Response, db: Session = Depe
     return {"authenticated": True, "company_id": acc.id, "company_name": acc.company_name, "email": acc.email}
 
 
+@app.post("/api/auth/forgot-password")
+async def auth_forgot_password(body: ForgotPasswordIn, db: Session = Depends(get_db)):
+    email = (body.email or "").strip().lower()
+    if "@" not in email or "." not in email.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    acc = db.query(CompanyAccount).filter(CompanyAccount.email == email).first()
+    if not acc:
+        raise HTTPException(status_code=404, detail="That email doesn't exist or isn't associated with an account.")
+
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    await _send_reset_email(email, code)
+
+    db.query(PasswordResetCode).filter(PasswordResetCode.email == email, PasswordResetCode.used.is_(False)).update({"used": True})
+    db.add(
+        PasswordResetCode(
+            email=email,
+            code_hash=_hash_password(code),
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
+            used=False,
+            attempts=0,
+        )
+    )
+    db.commit()
+    return {"ok": True, "message": "Verification code sent to your email."}
+
+
+def _get_valid_reset_row(db: Session, email: str, code: str) -> PasswordResetCode:
+    row = (
+        db.query(PasswordResetCode)
+        .filter(PasswordResetCode.email == email, PasswordResetCode.used.is_(False))
+        .order_by(PasswordResetCode.id.desc())
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=400, detail="No active reset code found. Please request a new code.")
+    exp = row.expires_at
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if exp < datetime.now(timezone.utc):
+        row.used = True
+        db.commit()
+        raise HTTPException(status_code=400, detail="Verification code expired. Please request a new code.")
+    if (row.attempts or 0) >= 5:
+        row.used = True
+        db.commit()
+        raise HTTPException(status_code=400, detail="Too many incorrect attempts. Please request a new code.")
+    if not _verify_password(code.strip(), row.code_hash):
+        row.attempts = (row.attempts or 0) + 1
+        db.commit()
+        raise HTTPException(status_code=400, detail="Invalid verification code.")
+    return row
+
+
+@app.post("/api/auth/verify-reset-code")
+def auth_verify_reset_code(body: VerifyResetCodeIn, db: Session = Depends(get_db)):
+    email = (body.email or "").strip().lower()
+    _get_valid_reset_row(db, email, body.code or "")
+    return {"ok": True, "message": "Identity verified. Enter your new password."}
+
+
+@app.post("/api/auth/reset-password")
+def auth_reset_password(body: ResetPasswordIn, db: Session = Depends(get_db)):
+    email = (body.email or "").strip().lower()
+    pw = (body.password or "").strip()
+    confirm_pw = (body.confirm_password or "").strip()
+    if pw != confirm_pw:
+        raise HTTPException(status_code=400, detail="Passwords do not match.")
+    _validate_password_strength(pw)
+
+    row = _get_valid_reset_row(db, email, body.code or "")
+    acc = db.query(CompanyAccount).filter(CompanyAccount.email == email).first()
+    if not acc:
+        raise HTTPException(status_code=404, detail="Account not found.")
+
+    acc.password_hash = _hash_password(pw)
+    row.used = True
+    db.commit()
+    return {"ok": True, "message": "Password reset successfully. Please sign in with your new password."}
+
+
 @app.post("/api/auth/login")
 def auth_login(body: LoginIn, response: Response, db: Session = Depends(get_db)):
     email = (body.email or "").strip().lower()
@@ -393,6 +544,86 @@ def auth_login(body: LoginIn, response: Response, db: Session = Depends(get_db))
         max_age=60 * 60 * 24 * 14,
     )
     return {"authenticated": True, "company_id": acc.id, "company_name": acc.company_name, "email": acc.email}
+
+
+@app.post("/api/auth/forgot-password")
+async def auth_forgot_password(body: ForgotPasswordIn, db: Session = Depends(get_db)):
+    email = (body.email or "").strip().lower()
+    if "@" not in email or "." not in email.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    acc = db.query(CompanyAccount).filter(CompanyAccount.email == email).first()
+    if not acc:
+        raise HTTPException(status_code=404, detail="That email doesn't exist or isn't associated with an account.")
+
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    await _send_reset_email(email, code)
+
+    db.query(PasswordResetCode).filter(PasswordResetCode.email == email, PasswordResetCode.used.is_(False)).update({"used": True})
+    db.add(
+        PasswordResetCode(
+            email=email,
+            code_hash=_hash_password(code),
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
+            used=False,
+            attempts=0,
+        )
+    )
+    db.commit()
+    return {"ok": True, "message": "Verification code sent to your email."}
+
+
+def _get_valid_reset_row(db: Session, email: str, code: str) -> PasswordResetCode:
+    row = (
+        db.query(PasswordResetCode)
+        .filter(PasswordResetCode.email == email, PasswordResetCode.used.is_(False))
+        .order_by(PasswordResetCode.id.desc())
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=400, detail="No active reset code found. Please request a new code.")
+    exp = row.expires_at
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if exp < datetime.now(timezone.utc):
+        row.used = True
+        db.commit()
+        raise HTTPException(status_code=400, detail="Verification code expired. Please request a new code.")
+    if (row.attempts or 0) >= 5:
+        row.used = True
+        db.commit()
+        raise HTTPException(status_code=400, detail="Too many incorrect attempts. Please request a new code.")
+    if not _verify_password(code.strip(), row.code_hash):
+        row.attempts = (row.attempts or 0) + 1
+        db.commit()
+        raise HTTPException(status_code=400, detail="Invalid verification code.")
+    return row
+
+
+@app.post("/api/auth/verify-reset-code")
+def auth_verify_reset_code(body: VerifyResetCodeIn, db: Session = Depends(get_db)):
+    email = (body.email or "").strip().lower()
+    _get_valid_reset_row(db, email, body.code or "")
+    return {"ok": True, "message": "Identity verified. Enter your new password."}
+
+
+@app.post("/api/auth/reset-password")
+def auth_reset_password(body: ResetPasswordIn, db: Session = Depends(get_db)):
+    email = (body.email or "").strip().lower()
+    pw = (body.password or "").strip()
+    confirm_pw = (body.confirm_password or "").strip()
+    if pw != confirm_pw:
+        raise HTTPException(status_code=400, detail="Passwords do not match.")
+    _validate_password_strength(pw)
+
+    row = _get_valid_reset_row(db, email, body.code or "")
+    acc = db.query(CompanyAccount).filter(CompanyAccount.email == email).first()
+    if not acc:
+        raise HTTPException(status_code=404, detail="Account not found.")
+
+    acc.password_hash = _hash_password(pw)
+    row.used = True
+    db.commit()
+    return {"ok": True, "message": "Password reset successfully. Please sign in with your new password."}
 
 
 @app.post("/api/auth/logout")

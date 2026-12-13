@@ -166,3 +166,15 @@ class Feedback(Base):
     message = Column(Text, nullable=False)
     status = Column(String(20), default="open")
     github_issue_url = Column(String(250), default="")
+
+
+class PasswordResetCode(Base):
+    __tablename__ = "password_reset_codes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String(160), nullable=False, index=True)
+    code_hash = Column(String(256), nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    used = Column(Boolean, default=False)
+    attempts = Column(Integer, default=0)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))

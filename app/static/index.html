@@ -574,6 +574,57 @@
         <div class="full" style="margin-top:4px;">
           <button class="primary" style="width:100%;padding:10px;" onclick="submitLogin()">Sign In</button>
         </div>
+        <div class="full" style="text-align:center;margin-top:2px;">
+          <button type="button" style="background:none;border:none;color:var(--accent);font-size:0.8rem;padding:4px;" onclick="openForgotPassword()">Forgot password?</button>
+        </div>
+      </div>
+
+      <div id="forgot-form" class="form-grid" style="display:none;">
+        <div id="fp-step-email" class="full form-grid">
+          <p class="full" style="margin:0 0 4px;font-size:0.82rem;color:var(--muted);">Enter your account email and we'll send a 6-digit verification code.</p>
+          <label class="full">Account Email <input id="fp-email" type="email" placeholder="you@company.com" onkeydown="if(event.key==='Enter') sendResetCode()" /></label>
+          <div class="full" style="margin-top:4px;">
+            <button id="fp-send-btn" class="primary" style="width:100%;padding:10px;" onclick="sendResetCode()">Send Verification Code</button>
+          </div>
+        </div>
+
+        <div id="fp-step-code" class="full form-grid" style="display:none;">
+          <p class="full" style="margin:0 0 4px;font-size:0.82rem;color:var(--muted);">Enter the 6-digit verification code sent to <strong id="fp-email-display"></strong>.</p>
+          <label class="full">Verification Code <input id="fp-code" inputmode="numeric" maxlength="6" placeholder="123456" onkeydown="if(event.key==='Enter') verifyResetCode()" /></label>
+          <div class="full" style="margin-top:4px;">
+            <button id="fp-verify-btn" class="primary" style="width:100%;padding:10px;" onclick="verifyResetCode()">Verify Code</button>
+          </div>
+          <div class="full" style="text-align:center;">
+            <button type="button" style="background:none;border:none;color:var(--muted);font-size:0.78rem;padding:2px;" onclick="sendResetCode()">Resend code</button>
+          </div>
+        </div>
+
+        <div id="fp-step-reset" class="full form-grid" style="display:none;">
+          <p class="full" style="margin:0 0 4px;font-size:0.82rem;color:var(--muted);">Create a new password (min 6 chars, 1 number &amp; 1 symbol).</p>
+          <label class="full">New Password
+            <div class="pw-wrap">
+              <input id="fp-pw1" type="password" placeholder="Min 6 chars, 1 number &amp; 1 symbol" />
+              <button type="button" class="pw-eye" aria-label="Show password" onclick="togglePasswordVisibility('fp-pw1', this)">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
+          </label>
+          <label class="full">Confirm New Password
+            <div class="pw-wrap">
+              <input id="fp-pw2" type="password" placeholder="Re-enter new password" onkeydown="if(event.key==='Enter') submitResetPassword()" />
+              <button type="button" class="pw-eye" aria-label="Show password" onclick="togglePasswordVisibility('fp-pw2', this)">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
+          </label>
+          <div class="full" style="margin-top:4px;">
+            <button id="fp-reset-btn" class="primary" style="width:100%;padding:10px;" onclick="submitResetPassword()">Reset Password</button>
+          </div>
+        </div>
+
+        <div class="full" style="text-align:center;margin-top:2px;">
+          <button type="button" style="background:none;border:none;color:var(--muted);font-size:0.8rem;padding:4px;" onclick="switchAuthTab('login')">Back to Sign In</button>
+        </div>
       </div>
 
       <div id="register-form" class="form-grid" style="display:none;">
@@ -1133,7 +1184,102 @@
       document.getElementById("tab-signup").classList.toggle("active", mode === "register");
       document.getElementById("login-form").style.display = mode === "login" ? "grid" : "none";
       document.getElementById("register-form").style.display = mode === "register" ? "grid" : "none";
-      document.getElementById("auth-err").textContent = "";
+      document.getElementById("forgot-form").style.display = "none";
+      const errEl = document.getElementById("auth-err");
+      errEl.style.color = "var(--red)";
+      errEl.textContent = "";
+    }
+
+    function openForgotPassword() {
+      document.getElementById("tab-signin").classList.remove("active");
+      document.getElementById("tab-signup").classList.remove("active");
+      document.getElementById("login-form").style.display = "none";
+      document.getElementById("register-form").style.display = "none";
+      document.getElementById("forgot-form").style.display = "grid";
+      document.getElementById("fp-step-email").style.display = "grid";
+      document.getElementById("fp-step-code").style.display = "none";
+      document.getElementById("fp-step-reset").style.display = "none";
+      document.getElementById("fp-email").value = document.getElementById("login-email").value || "";
+      document.getElementById("fp-code").value = "";
+      document.getElementById("fp-pw1").value = "";
+      document.getElementById("fp-pw2").value = "";
+      const errEl = document.getElementById("auth-err");
+      errEl.style.color = "var(--red)";
+      errEl.textContent = "";
+    }
+
+    async function sendResetCode() {
+      const errEl = document.getElementById("auth-err");
+      errEl.style.color = "var(--red)";
+      errEl.textContent = "";
+      const email = document.getElementById("fp-email").value.trim();
+      const btn = document.getElementById("fp-send-btn");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) });
+        document.getElementById("fp-email-display").textContent = email;
+        document.getElementById("fp-step-email").style.display = "none";
+        document.getElementById("fp-step-code").style.display = "grid";
+        errEl.style.color = "var(--accent)";
+        errEl.textContent = res.message || "Verification code sent to your email.";
+      } catch (e) {
+        errEl.textContent = e.message;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function verifyResetCode() {
+      const errEl = document.getElementById("auth-err");
+      errEl.style.color = "var(--red)";
+      errEl.textContent = "";
+      const email = document.getElementById("fp-email").value.trim();
+      const code = document.getElementById("fp-code").value.trim();
+      const btn = document.getElementById("fp-verify-btn");
+      btn.disabled = true;
+      try {
+        await api("/api/auth/verify-reset-code", { method: "POST", body: JSON.stringify({ email, code }) });
+        document.getElementById("fp-step-code").style.display = "none";
+        document.getElementById("fp-step-reset").style.display = "grid";
+      } catch (e) {
+        errEl.textContent = e.message;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function submitResetPassword() {
+      const errEl = document.getElementById("auth-err");
+      errEl.style.color = "var(--red)";
+      errEl.textContent = "";
+      const email = document.getElementById("fp-email").value.trim();
+      const code = document.getElementById("fp-code").value.trim();
+      const password = document.getElementById("fp-pw1").value.trim();
+      const confirm_password = document.getElementById("fp-pw2").value.trim();
+      if (password !== confirm_password) {
+        errEl.textContent = "Passwords do not match.";
+        return;
+      }
+      if (password.length < 6 || !/\d/.test(password) || !/[^a-zA-Z0-9]/.test(password)) {
+        errEl.textContent = "Password must be at least 6 characters and include at least 1 number and 1 symbol.";
+        return;
+      }
+      const btn = document.getElementById("fp-reset-btn");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/auth/reset-password", {
+          method: "POST",
+          body: JSON.stringify({ email, code, password, confirm_password }),
+        });
+        switchAuthTab("login");
+        document.getElementById("login-email").value = email;
+        errEl.style.color = "var(--accent)";
+        errEl.textContent = res.message || "Password reset successfully. Please sign in.";
+      } catch (e) {
+        errEl.textContent = e.message;
+      } finally {
+        btn.disabled = false;
+      }
     }
 
     async function submitLogin() {
