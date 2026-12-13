@@ -355,6 +355,26 @@ async def _send_reset_email(to_email: str, code: str) -> None:
                 raise HTTPException(status_code=502, detail=f"Could not send reset email ({resp.status_code}).")
         return
 
+    brevo_key = os.getenv("BREVO_API_KEY", "").strip()
+    if brevo_key:
+        sender_email = (os.getenv("BREVO_FROM") or os.getenv("SMTP_USER") or "").strip()
+        if not sender_email:
+            raise HTTPException(status_code=503, detail="Set BREVO_FROM (your verified sender email) in Render.")
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers={"api-key": brevo_key, "Content-Type": "application/json"},
+                json={
+                    "sender": {"name": "FieldFlow", "email": sender_email},
+                    "to": [{"email": to_email}],
+                    "subject": subject,
+                    "textContent": body_text,
+                },
+            )
+            if resp.status_code >= 400:
+                raise HTTPException(status_code=502, detail=f"Brevo email error ({resp.status_code}): {resp.text[:120]}")
+        return
+
     smtp_host = os.getenv("SMTP_HOST", "").strip()
     smtp_user = os.getenv("SMTP_USER", "").strip()
     smtp_pass = os.getenv("SMTP_PASS", "").strip()
