@@ -736,8 +736,9 @@
           <div id="setup-workers" style="display:flex;flex-direction:column;gap:8px;margin-bottom:8px;"></div>
           <button class="small" onclick="addSetupWorker()">+ Add Worker</button>
 
-          <div style="margin-top:22px;display:flex;justify-content:flex-end;">
-            <button class="primary" style="padding:10px 20px;font-size:0.9rem;" onclick="submitCompanySetup()">Save &amp; Open Dispatch Board</button>
+          <div id="setup-err" style="color:var(--red);font-size:0.84rem;margin-top:14px;min-height:18px;"></div>
+          <div style="margin-top:10px;display:flex;justify-content:flex-end;">
+            <button id="setup-save-btn" class="primary" style="padding:10px 20px;font-size:0.9rem;" onclick="submitCompanySetup()">Save &amp; Open Dispatch Board</button>
           </div>
         </div>
       </div>
@@ -2168,6 +2169,9 @@
       document.getElementById("setup-workers").appendChild(row);
     }
     async function submitCompanySetup() {
+      const errEl = document.getElementById("setup-err");
+      if (errEl) errEl.textContent = "";
+      const btn = document.getElementById("setup-save-btn");
       const vehicles = [...document.querySelectorAll("#setup-vehicles > div")].map(r => {
         const selType = r.querySelector(".sv-type").value;
         const customType = r.querySelector(".sv-custom").value.trim();
@@ -2189,8 +2193,25 @@
           can_drive: r.querySelector(".sw-drive").checked,
           skills: r.querySelector(".sw-skills").value.trim() || defSkill,
         }));
-      await api("/api/setup", { method: "POST", body: JSON.stringify({ industry, zones: setupZones, vehicles, teams: [], workers }) });
-      await loadBoard();
+      if (!vehicles.length) {
+        if (errEl) errEl.textContent = "Please add at least one vehicle.";
+        return;
+      }
+      if (!workers.length) {
+        if (errEl) errEl.textContent = "Please enter at least one worker's name.";
+        const firstW = document.querySelector("#setup-workers .sw-name");
+        if (firstW) firstW.focus();
+        return;
+      }
+      if (btn) { btn.disabled = true; btn.textContent = "Saving..."; }
+      try {
+        await api("/api/setup", { method: "POST", body: JSON.stringify({ industry, zones: setupZones, vehicles, teams: [], workers }) });
+        await loadBoard();
+      } catch (e) {
+        if (errEl) errEl.textContent = "Could not save setup: " + (e.message || "Request failed");
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Save & Open Dispatch Board"; }
+      }
     }
     async function autoFormTeams() {
       const res = await api(`/api/teams/auto-form?target_date=${currentDate()}`, { method: "POST" });
