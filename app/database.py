@@ -29,6 +29,17 @@ def ensure_schema_migrations() -> None:
                 cols = {col["name"] for col in inspector.get_columns(tbl)}
                 if "company_id" not in cols:
                     conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN company_id INTEGER"))
+        if engine.dialect.name == "postgresql":
+            for stmt in (
+                "ALTER TABLE zones DROP CONSTRAINT IF EXISTS zones_name_key",
+                "DROP INDEX IF EXISTS ix_zones_name",
+                "ALTER TABLE vehicles DROP CONSTRAINT IF EXISTS vehicles_name_key",
+                "DROP INDEX IF EXISTS ix_vehicles_name",
+                "ALTER TABLE teams DROP CONSTRAINT IF EXISTS teams_name_key",
+                "DROP INDEX IF EXISTS ix_teams_name",
+                "ALTER TABLE app_settings DROP CONSTRAINT IF EXISTS app_settings_key_key",
+            ):
+                conn.execute(text(stmt))
         if "app_settings" in tables:
             as_cols = {col["name"] for col in inspector.get_columns("app_settings")}
             if "id" not in as_cols:
